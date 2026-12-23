@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#309CA6">
+<link rel="stylesheet" href="./css/videoSpots.css">
+<link rel="manifest" href="./manifest.json">
+<link rel="stylesheet" href="./css/leaflet.css">
+<link rel="stylesheet" href="./css/app.css">
+<link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
+<title>Vosges balades JLH</title>
+</head>
+<body><header><strong>Carte des Vosges</strong><span id="status">Chargement…</span></header>
+
+
+<main id="map"></main>
+<!-- Scripts locaux dans js/ -->
+<script src="./js/leaflet.js"></script>
+<script src="./js/sql-wasm.js"></script>
+<script src="./js/carte.js"></script>
+<script src="admin-glide.js"></script>
+
+<script src="./js/videoSpots.js"></script>
+<script>if("serviceWorker" in navigator){addEventListener("load",()=>navigator.serviceWorker.register("./sw.js").catch(console.error));}</script>
+</body></html>

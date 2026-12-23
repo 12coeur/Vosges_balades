@@ -1,0 +1,46 @@
+{
+  "spotsvideo": [
+    {
+      "titre": "Orbey",
+      "lat": 48.2252,
+      "lon": 6.2851,
+      "videoId": "o-UAPbMHH44",
+      "aVerifier": 0
+    },
+    {
+      "titre": "Montagne des lamas",
+      "lat": 47.994716,
+      "lon": 6.845628,
+      "videoId": "0pYTbDOLbi8",
+      "aVerifier": 1
+    },
+    {
+      "titre": "Roche de minuit 2022",
+      "lat": 47.98846,
+      "lon": 6.858223,
+      "videoId": "nhMzNcKVi4I",
+      "aVerifier": 0
+    },
+    {
+      "titre": "Route des crêtes 2026",
+      "lat": 47.993939,
+      "lon": 6.977459,
+      "videoId": "g59rzyr9IiU",
+      "aVerifier": 1
+    },
+    {
+      "titre": "Petit Ballon 2025",
+      "lat": 47.980207,
+      "lon": 7.125584,
+      "videoId": "0PksGvbWyMU",
+      "aVerifier": 0
+    },
+    {
+      "titre": "Nouvelle vidéo",
+      "lat": 47.978902,
+      "lon": 7.129821,
+      "videoId": "",
+      "aVerifier": 0
+    }
+  ]
+}
