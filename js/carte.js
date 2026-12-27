@@ -1,405 +1,979 @@
 (() => {
 "use strict";
-const DB_URL="./cartes/Vosges.bin", CENTER=[47.92, 7.15];
-// "auto" : au demarrage le script sonde la base et determine lui-meme
-//   - la correspondance entre la colonne z et le ZOOM LEAFLET reel. Beaucoup d'exports Android numerotent
-//     les niveaux A L'ENVERS (z=7 -> grille 2**10, z=2 -> grille 2**15) : sans cela la carte reste vide,
-//   - la taille reelle des tuiles (256 / 512 px) -> tileSize du calque + plage de zoom de la carte,
-//   - le sens des rangees (xyz / tms), l'inversion eventuelle des colonnes x/y, le filtre "s=0".
-// Pour forcer : "xyz" ou "tms", suffixes possibles " swap", "+" (imposer s=0), "-" (ignorer s).
-// Exemples : "auto" | "tms" | "tms swap" | "xyz-"
-const TILE_ROW_SCHEME="auto";
-const DEBUG=true;                              // true = journalise le diagnostic dans la console
-const status=document.getElementById("status");
-const log=l=>{rapport.push(l); if(DEBUG) console.log("[carte] "+l);};
-let db, stmt, urls=new Set(), hits=0, misses=0, mode=null, rapport=[], nomMode="", deplacer=null;
+const ADMIN_CODE = "1212";
 
-/* --- math tuiles --- */
-function tileOf(lat,lon,z){                       // Tuile Web Mercator au sens "xyz"
- const n=Math.pow(2,z), r=lat*Math.PI/180;
- const x=Math.min(n-1,Math.max(0,Math.floor((lon+180)/360*n)));
- const y=Math.min(n-1,Math.max(0,Math.floor((1-Math.log(Math.tan(r)+1/Math.cos(r))/Math.PI)/2*n)));
- return [x,y];
-}
-function scalar(sql,params){                      // 1re colonne de la 1re ligne
- const st=db.prepare(sql);
- try{ st.bind(params||[]); if(!st.step()) return null; const k=st.getAsObject(), key=Object.keys(k)[0]; return k[key]==null?null:Number(k[key]); }
- finally{ st.free(); }
-}
-function tileToLatLon(z,x,y){                    // inverse de tileOf : sert a afficher l'emprise reelle de la base
- const n=Math.pow(2,z), lon=x/n*360-180, r=Math.atan(Math.sinh(Math.PI*(1-2*y/n)));
- return [r*180/Math.PI, lon];
-}
-function bboxOf(z,x0,x1,yNorth,ySouth){   // yNorth = plus petite rangee xyz; retourne [latMax, lonMin, latMin, lonMax]
- const a=tileToLatLon(z,x0,yNorth), b=tileToLatLon(z,x1,ySouth+1);
- return [Math.max(a[0],b[0]), Math.min(a[1],b[1]), Math.min(a[0],b[0]), Math.max(a[1],b[1])];
-}
-function rows(sql,params){
- const st=db.prepare(sql), out=[];
- try{ st.bind(params||[]); while(st.step()) out.push(st.getAsObject()); }
- finally{ st.free(); }
- return out;
-}
-function imgSize(d){                              // Dimensions reelles : utile si tes tuiles font 512 (ou 256)
- if(!d||d.length<24) return null;
- if(d[0]===0x89&&d[1]===0x50) return {w:(d[16]<<24)+(d[17]<<16)+(d[18]<<8)+d[19], h:(d[20]<<24)+(d[21]<<16)+(d[22]<<8)+d[23], type:"png"};
- if(d[0]===0xFF&&d[1]===0xD8){                    // JPEG : cherche le segment SOF
-  let i=2;
-  while(i+9<d.length){
-   if(d[i]!==0xFF){ i++; continue; }
-   const m=d[i+1];
-   if(m>=0xC0&&m<=0xCF&&m!==0xC4&&m!==0xC8&&m!==0xCC) return {w:(d[i+7]<<8)+d[i+8], h:(d[i+5]<<8)+d[i+6], type:"jpeg"};
-   i+=2+((d[i+2]<<8)+d[i+3]);
-  }
-  return {w:null,h:null,type:"jpeg"};
- }
- if(d[0]===0x52&&d[2]===0x49&&d[3]===0x46){       // WebP : VP8 (lossy) => dimensions dans les octets 26..29
-  const v=String.fromCharCode(d[16],d[17],d[18],d[19]);
-  if(v==="VP8 ") return {w:(d[26]<<8)|d[27], h:(d[28]<<8)|d[29], type:"webp"};
-  return {w:null,h:null,type:"webp"};
- }
- return null;
-}
+const status = document.getElementById("status");
 
-/* --- Pyramide : le "z" de la base n'est PASforcement le zoom Leaflet.
-   Beaucoup d'exports Android (ApeMap / BackCountry Layers, .sqlitedb / .bin avec table info +
-   android_metadata) numerotent les niveaux A L'ENVERS (z petit = tres zoome) et stockent des tuiles
-   de 512 px. On retrouve, pour chaque z, le zoom reel R de sa grille (2**R colonnes) en testant
-   lequel encadre la tuile du point demande, puis on impose une relation lineaire R = b + s*z
-   verifiee par TOUS les niveaux ce qui elimine les coincidences. --- */
-function surGrille(p,R,sens,tol){
- const N=Math.pow(2,R), t=tileOf(CENTER[0],CENTER[1],R);
- const y = sens==="tms" ? N-1-t[1] : t[1];
- return t[0]>=p.st.x0-tol && t[0]<=p.st.x1+tol && y>=p.st.y0-tol && y<=p.st.y1+tol;
-}
-function sondePyramide(levels){
- const per=[];
- for(const z of levels){
-  const st=rows("SELECT MIN(x) AS x0, MAX(x) AS x1, MIN(y) AS y0, MAX(y) AS y1, COUNT(*) AS n FROM tiles WHERE z=?",[z])[0];
-  if(!st||!st.n) continue;
-  let px=null; try{ const r=rows("SELECT image FROM tiles WHERE z=? LIMIT 1",[z])[0]; const s=r&&imgSize(r.image); px=s&&s.w; }catch(e){}
-  const heights=[]; for(let R=0;R<=24;R++) if(surGrille({st:st},R,"xyz",1e9)) heights.push(R);
-  per.push({z:z,st:st,px:px});
- }
- if(!per.length) return null;
- log("Grilles : "+per.map(p=>"z"+p.z+" [x "+p.st.x0+".."+p.st.x1+", y "+p.st.y0+".."+p.st.y1+", "+p.st.n+" tuiles, "+(p.px||"?")+" px]").join("  ;  "));
- for(const tol of [1,2,4,10]){
-  const sols=[];
-  for(const sens of ["xyz","tms"]) for(const sign of [-1,1]) for(let b=0;b<=31;b++){
-   const map=[]; let ok=true;
-   for(const p of per){ const R=b+sign*p.z; if(R<0||R>24||!surGrille(p,R,sens,tol)){ ok=false; break; }
-    map.push({z:p.z,R:R,px:p.px,x0:p.st.x0,x1:p.st.x1,y0:p.st.y0,y1:p.st.y1}); }
-   if(ok) sols.push({sens:sens,sign:sign,b:b,map:map,tol:tol});
-  }
-  if(!sols.length) continue;
-  sols.sort((a,b)=>(a.sens==="xyz"?0:1)-(b.sens==="xyz"?0:1));
-  const sol=sols[0];
-  for(const m of sol.map) m.res=m.R+Math.log2((m.px||256)/256);
-  log("=> z de la base -> zoom Leaflet : "+sol.map.map(m=>"z"+m.z+" = grille 2**"+m.R+(m.px?" ("+m.px+"px)":"")+" -> zoom "+m.res).join(" ; "));
-  log("=> sens des rangees : "+sol.sens+" ; relation : R = "+sol.b+(sol.sign<0?" - z":" + z")+" ; tolerance "+sol.tol+" tuile(s) ; "+sols.length+" solution(s) equivalentes");
-  if(sols.length>1) log("   autres solutions candidates : "+sols.slice(1).map(s=>s.sens+" R="+s.b+(s.sign<0?"-":"+")+"z").join(" | "));
-  return sol;
- }
- log("Pyramide non reconnue : aucun couple (sens, R = b + s*z) ne place le point demande dans les tuiles de chaque niveau.");
- return null;
-}
+const INITIAL_BOUNDS = L.latLngBounds(
+  [47.85, 6.90],
+  [48.15, 7.45]
+);
 
-/* --- diagnostic : qui dit vrai, xyz ou tms, et faut-il garder s=0 ? --- */
-function diagnose(levels){
- log("Schema : "+JSON.stringify(rows("SELECT type,name,sql FROM sqlite_master").map(r=>r.name+" :: "+(r.sql||"").replace(/\s+/g," "))));
- const idx=rows("PRAGMA index_list('tiles')");
- log("Index sur tiles : "+(idx.length? idx.map(i=>i.name).join(", ") : "AUCUN : chaque requête balaie toute la base"));
- log("Distinct s : "+JSON.stringify(rows("SELECT s, COUNT(*) AS n FROM tiles GROUP BY s ORDER BY n DESC LIMIT 8").map(r=>r.s+"="+r.n)));
- 	const stat={};
-	for(const r of rows("SELECT z, COUNT(*) AS n, MIN(x) AS x0, MAX(x) AS x1, MIN(y) AS y0, MAX(y) AS y1 FROM tiles GROUP BY z ORDER BY z")){
-	 stat[r.z]=r;
-	 const p0=tileToLatLon(r.z,r.x0,r.y0), p1=tileToLatLon(r.z,r.x1,r.y1);   // rangées lues au sens "xyz"
-	 log("Niveau "+r.z+" : "+r.n+" tuiles, x in ["+r.x0+","+r.x1+"], y in ["+r.y0+","+r.y1+"]"
-		 +"  ->  emprise ~ lat "+p1[0].toFixed(2)+".."+p0[0].toFixed(2)+", lon "+p0[1].toFixed(2)+".."+p1[1].toFixed(2));
-	}
-	// Le point CENTER est-il seulement dans la zone couverte par la base ? (les rangees, ambigu: x2)
-	const zl=levels[levels.length-1], zr=rows("SELECT MIN(x) AS x0, MAX(x) AS x1, MIN(y) AS y0, MAX(y) AS y1 FROM tiles WHERE z=?",[zl])[0];
-	if(zr&&zr.x0!=null){
-	 const N=Math.pow(2,zl), bx=bboxOf(zl,zr.x0,zr.x1,zr.y0,zr.y1), bt=bboxOf(zl,zr.x0,zr.x1,N-1-zr.y1,N-1-zr.y0);
-	 const f=b=>"lat "+b[2].toFixed(2)+".."+b[0].toFixed(2)+", lon "+b[1].toFixed(2)+".."+b[3].toFixed(2);
-	 const dans=(b)=>CENTER[0]>=b[2]-1&&CENTER[0]<=b[0]+1&&CENTER[1]>=b[1]-1&&CENTER[1]<=b[3]+1;
-	 log("Niveau "+zl+" couverture : lues en xyz -> "+f(bx)+" | lues en tms -> "+f(bt));
-	 log("CENTER = "+CENTER.join(", ")+" -> "+(dans(bx)?"couvert si rangées xyz ":"")+(dans(bt)?"couvert si rangées tms ":"")
-		 +((!dans(bx)&&!dans(bt))?"HORS DES DEUX ZONES : la carte restera vide, corrige CENTER":""));
-	 if(!dans(bx)&&!dans(bt)) console.warn("[carte] CENTER est hors de l'emprise de la base, dans les deux sens de lecture. Déplace la carte / corrige CENTER.");
-	}
+/* Cadre du bouton de recentrage (boussole) : d'Épinal à Bâle, avec une marge */
+const RECENTER_BOUNDS = L.latLngBounds(
+  [47.45, 6.30],   // sud-ouest, sous Bâle / à l'ouest d'Épinal
+  [48.28, 7.75]    // nord-est, au-dessus d'Épinal / à l'est de Bâle
+);
 
- // Échantillon brut : ce que la base contient vraiment près du point central.
- log("Échantillon : "+JSON.stringify(rows("SELECT z,x,y,s,length(image) AS octets FROM tiles WHERE z=? LIMIT 6",[levels[levels.length-1]])));
+/* ---------- Carte ---------- */
+const map = L.map("map", {
+  zoomControl: false,
+  attributionControl: true,
+  minZoom: 8,
+  maxZoom: 18,
+  zoomSnap: 0.5,
+  zoomDelta: 0.5,
+  wheelPxPerZoomLevel: 90,
+  bounceAtZoomLimits: false
+});
+map.fitBounds(INITIAL_BOUNDS);
 
- // 1) Qui, du CENTRE demande, trouve le plus de tuiles ? Pondere par niveau : le niveau le plus
- //    fin compte x4, sinon une seule tuile grossiere (niveau 2) ferait gagner le mauvais candidat.
- const out=[];
- for(const swap of [false,true]) for(const flip of [false,true]) for(const useS of [true,false]){
-  let h=0, detail=[], finest=null;
-  for(let i=0;i<levels.length;i++){
-   const z=levels[i], n=Math.pow(2,z), poids=(i===levels.length-1?4:1);
-   let [x,y]=tileOf(CENTER[0],CENTER[1],z);
-   if(flip) y=n-1-y;
-   const w=[Math.max(0,x-1),Math.min(n-1,x+1),Math.max(0,y-1),Math.min(n-1,y+1)];
-   const q="SELECT COUNT(*) FROM tiles WHERE z=?"+(useS?" AND s=0":"")+" AND x BETWEEN ? AND ? AND y BETWEEN ? AND ?";
-   const c=(swap? scalar(q,[z,w[2],w[3],w[0],w[1]]) : scalar(q,[z,w[0],w[1],w[2],w[3]]))||0;
-   h+=c*poids; if(i===levels.length-1) finest=c;
-   detail.push("z"+z+":"+(c?c+" tuile"+(c>1?"s":""):"VIDE"));
-  }
-  const nom=(flip?"tms":"xyz")+(swap?" +x/y inverses":"")+(useS?" avec s=0":" sans filtre s");
-  log("Test "+nom+" [fenetre 3x3 autour du centre] -> "+(h?"score "+h:"rien")+"   ("+detail.join(", ")+")");
-  if(h) out.push({flip,swap,useS,h,finest,nom,detail});
- }
- out.sort((a,b)=>(b.finest-a.finest)||(b.h-a.h));
- if(!out.length){
-  log("AUCUNE combinaison ne trouve la tuile du centre, dans aucun sens de lecture.");
-  for(const z of levels){ const [x,y]=tileOf(CENTER[0],CENTER[1],z);
-   log("Attendu au niveau "+z+" : xyz x="+x+" y="+y+" | tms y="+(Math.pow(2,z)-1-y)); }
- }
- // 2) Le probleme vient-il des rangees (y) seulement ? Test colonne x seule, puis rangee y seule.
- if(finestProbe(levels)){ /* journalise ci-dessus */ }
- return out.length?out[0]:null;
-}
-function finestProbe(levels){
- const zl=levels[levels.length-1], [cx,cy]=tileOf(CENTER[0],CENTER[1],zl);
- const Nx=Math.pow(2,zl);
- const parX=rows("SELECT y FROM tiles WHERE z=? AND x=? ORDER BY y LIMIT 10",[zl,cx]).map(r=>r.y);
- const parY=rows("SELECT x FROM tiles WHERE z=? AND y=? ORDER BY x LIMIT 10",[zl,cy]).map(r=>r.x);
- const parYt=rows("SELECT x FROM tiles WHERE z=? AND y=? ORDER BY x LIMIT 10",[zl,Nx-1-cy]).map(r=>r.x);
- log("Au niveau "+zl+" : colonne x="+cx+" existe et contient y = ["+parX.join(", ")+"]");
- log("Au niveau "+zl+" : rangée y(xyz)="+cy+" existe et contient x = ["+parY.join(", ")+"] | rangée y(tms)="+(Nx-1-cy)+" contient x = ["+parYt.join(", ")+"]");
- if(!parX.length) log("-> meme la colonne x="+cx+" est absente : ce n'est pas (ou plus) une histoire de sens des rangees.");
- else if(!parY.length&&!parYt.length) log("-> la colonne x est bonne mais AUCUNE de ses rangees ne correspond : compare y attendus vs ["+parX.join(", ")+"]");
- return true;
-}
-// Centroide reel des donnees, decode selon un mode, -> lat/lon (sert a recentrer si CENTER est a cote)
-function centroid(z,flip,swap,useS){
- const r=rows("SELECT AVG(x) AS mx, AVG(y) AS my, COUNT(*) AS n FROM tiles WHERE z=?"+(useS?" AND s=0":""),[z])[0];
- if(!r||!r.n||r.mx==null) return null;
- const N=Math.pow(2,z); const tx=swap?r.my:r.mx, tyRaw=swap?r.mx:r.my, ty=flip?N-1-tyRaw:tyRaw;
- return [tileToLatLon(z,tx,ty)[0], tileToLatLon(z,tx,ty)[1], r.n];
-}
+/* Fonds de carte au choix (sélecteur en haut à droite) */
+const fonds = {
+  "Plan": L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+  }),
+  "Topographique": L.tileLayer("https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png", {
+    maxZoom: 18,
+    maxNativeZoom: 17,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, SRTM | &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)'
+  }),
+  "Satellite": L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
+    maxZoom: 19,
+    attribution: 'Tiles &copy; Esri'
+  })
+};
+fonds["Topographique"].addTo(map);   // fond affiché par défaut
+L.control.layers(fonds).addTo(map);
 
-/* --- suite : calques + demarrage --- */
-function levelFor(z,levels){ let best=levels[0]; for(const l of levels) if(l<=z) best=l; return best; }
 
-function checkDOM(){
- const el=document.getElementById("map");
- if(!el) throw Error("Élément #map introuvable dans le HTML.");
- const r=el.getBoundingClientRect();
- log("Container #map : "+Math.round(r.width)+" x "+Math.round(r.height)+" px");
- if(r.width<10||r.height<10) console.warn("[carte] #map a une taille nulle : Leaflet place les tuiles hors de l'écran. Donne une hauteur explicite (#map{height:100vh}).");
- const p=document.createElement("div"); p.className="leaflet-tile"; el.appendChild(p);
- const pos=getComputedStyle(p).position; p.remove();
- if(pos!=="absolute") console.warn("[carte] leaflet.css semble absente (.leaflet-tile n'est pas positionne en absolute) : les tuiles se superposent au lieu de se placer. Position=" + pos);
-}
-function start(){
- if(!window.L||!window.initSqlJs) throw Error("Leaflet ou SQL.js introuvable. Voir README.txt.");
- checkDOM();
- status.textContent="Chargement de SQL.js...";
- return initSqlJs({locateFile:f=>"./js/"+f})
-  .then(SQL=>{ status.textContent="Chargement de "+DB_URL+"..."; return fetch(DB_URL).then(res=>{
-    if(!res.ok) throw Error("Impossible de charger "+DB_URL+" : "+res.status);
-    return res.arrayBuffer().then(buf=>{ log("Octets recus : "+buf.byteLength); db=new SQL.Database(new Uint8Array(buf)); });
-  });})
-  .then(boot);
-}
-function ensureIndex(lv){                    // sans index, chaque tuile = un balayage complet des 269 Mo
- const z=lv[lv.length-1], [x,y]=tileOf(CENTER[0],CENTER[1],z);
- const t=Date.now(); scalar("SELECT COUNT(*) FROM tiles WHERE z=? AND x=? AND y=?",[z,x,y]); const dt=Date.now()-t;
- log("Requête témoin non indexée : "+dt+" ms");
- if(dt<40) return;
- status.textContent="Création d'un index (z,x,y) en mémoire...";
- const t2=Date.now();
- try{ db.run("CREATE INDEX IF NOT EXISTS ix_tiles ON tiles(z,x,y,s)");
-      log("Index créé en "+(Date.now()-t2)+" ms (copie en mémoire uniquement, le fichier .bin reste intact)"); }
- catch(e){ log("Création d'index impossible : "+e.message); }
-}
-function dumpInfos(){
- for(const t of ["info","android_metadata","providers","sqlite_sequence"]){
-  try{ const r=rows("SELECT * FROM "+t+" LIMIT 4"); if(r.length) log("Table "+t+" : "+JSON.stringify(r).slice(0,400)); }catch(e){}
- }
-}
-function boot(){
- const lv=rows("SELECT DISTINCT z FROM tiles ORDER BY z").map(r=>Number(r.z))
-        .filter(z=>Number.isFinite(z)&&z>=0&&z<=24);            // ignore les lignes parasites
- if(!lv.length) throw Error("Aucun niveau de zoom trouvé (z compris entre 0 et 24).");
- log("Niveaux (colonne z de la base) : "+lv.join(", "));
- dumpInfos();
- ensureIndex(lv);
- const pyr=sondePyramide(lv);
- let NIV, det=null;
- const sAutre=scalar("SELECT COUNT(*) FROM tiles WHERE s<>0")||0;
- if(pyr){
-  NIV=pyr.map.map(m=>({z:m.z,R:m.R,res:m.res,px:m.px,x0:m.x0,x1:m.x1,y0:m.y0,y1:m.y1})).sort((a,b)=>a.res-b.res);
-  mode={flip:pyr.sens==="tms", swap:false, useS:sAutre===0, centre:false, pyr:pyr, niv:NIV};
-  for(const n of NIV){
-   const t=tileOf(CENTER[0],CENTER[1],n.R); let y=t[1]; if(mode.flip) y=Math.pow(2,n.R)-1-y;
-   const c=scalar("SELECT COUNT(*) FROM tiles WHERE z=? AND x=? AND y=?"+(mode.useS?" AND s=0":""),[n.z,t[0],y])||0;
-   if(c) mode.centre=true;
-   log("   verif z="+n.z+" : tuile ("+t[0]+","+y+") sur grille 2**"+n.R+" -> "+(c?"PRESENTE":"absente"));
-  }
- } else {
-  det=diagnose(lv);
-  const force=String(TILE_ROW_SCHEME).toLowerCase();
-  const base=(force.match(/xyz|tms/)||[null])[0];
-  const wantSwap=/swap/.test(force);
-  const sFlag=/\+/.test(force)?true:/-/.test(force)?false:null;
-  mode={
-   flip: base==="tms" ? true : base==="xyz" ? false : !!(det&&det.flip),
-   swap: wantSwap || (!base && !!(det&&det.swap)),
-   useS: sFlag!==null ? sFlag : (det ? !!det.useS : true),
-   centre: !!det, niv:null
-  };
-  if(!det){
-   let best=null;
-   for(const f of [false,true]) for(const s of [false,true]) for(const u of [true,false]){
-    const c=centroid(lv[lv.length-1],f,s,u); if(!c) continue;
-    const d=Math.sqrt(Math.pow((c[0]-CENTER[0])*111,2)+Math.pow((c[1]-CENTER[1])*111*Math.cos(c[0]*Math.PI/180),2));
-    if(!best||d<best.d) best={f:f,s:s,u:u,d:d,c:c};
-   }
-   if(best){ mode={flip:best.f,swap:best.s,useS:best.u,centre:false,niv:null}; deplacer=[best.c[0],best.c[1]];
-    log("Le point demande n'a aucune tuile. Ou sont vraiment les donnees du niveau "+lv[lv.length-1]+" :");
-    for(const f of [false,true]) for(const s of [false,true]){ const q=centroid(lv[lv.length-1],f,s,best.u);
-     if(q) log("   lecture "+(f?"tms":"xyz")+(s?" + x/y inverses":"")+" -> lat "+q[0].toFixed(3)+", lon "+q[1].toFixed(3)+"  ("+q[2]+" tuiles)"); }
-    log("   -> garde celle qui ressemble a ta region (Vosges = 48.1 N, 7.0 E).");
-   }
-  }
-  NIV=lv.map(function(z){ return {z:z,R:z,res:z,px:256}; });
-  mode.niv=NIV;
- }
- // Surcharge manuelle toujours possible via TILE_ROW_SCHEME
- const force2=String(TILE_ROW_SCHEME).toLowerCase();
- if(/tms/.test(force2)) mode.flip=true;
- if(/xyz/.test(force2)) mode.flip=false;
- if(/-/.test(force2)) mode.useS=false;
- if(/\+/.test(force2)) mode.useS=true;
- if(/swap/.test(force2)) mode.swap=true;
-
- // Cases de 256 px (la regle Leaflet) ; une image de 512 px est mise a l'echelle/decoupee dans la case.
- const T0=256;
- NIV.sort(function(a,b){ return a.R-b.R; });
- const Rmin=NIV[0].R, Rmax=NIV[NIV.length-1].R;
- const zmin=Math.max(0,Rmin), zmax=Rmax+2, z0=NIV.length>1?NIV[1].res:NIV[0].res;
- nomMode=(mode.flip?"tms":"xyz")+" · "+NIV.map(function(n){return "z"+n.z+"→"+n.res;}).join(" ")+(mode.useS?" · s=0":"")+(mode.swap?" · x/y inverses":"");
- log("Calque : cases "+T0+" px, zooms utiles "+zmin+".."+zmax+" (niveaux natifs "+NIV.map(function(n){return n.res;}).join("/")+")");
- stmt=db.prepare("SELECT image FROM tiles WHERE z=? AND x=? AND y=?"+(mode.useS?" AND s=0":"")+" LIMIT 1");
- // Niveau a utiliser pour un zoom affiche : le plus fin dont la grille est plus grande que l'affiche.
- // e = nombre de cases Leaflet couvertes par une tuile de la base -> toujours entier (e>=1), sinon on
- // serait sous la grille la plus grossiere et il faudrait assembler 4 tuiles : interdit par minZoom.
- function niveauPour(z){ let best=NIV[0]; for(const n of NIV) if(n.R<=z) best=n; return best; }
- window.__carteDiag={levels:lv,mode:mode,niveaux:NIV,taille:T0,cases:function(z){ const n=niveauPour(z); return Math.pow(2,z-n.R); },
-  rapport:function(){return rapport.join("\n");}, detail:det?det.detail:null, deplacer:deplacer,
-  tuile:function(lat,lon,z){ const n=niveauPour(z==null?z0:z);
-   const t=tileOf(lat||CENTER[0],lon||CENTER[1],n.R), y=mode.flip?Math.pow(2,n.R)-1-t[1]:t[1];
-   const ok=!!(scalar("SELECT COUNT(*) FROM tiles WHERE z=? AND x=? AND y=?"+(mode.useS?" AND s=0":""),[n.z,t[0],y])||0);
-   log("__carteDiag.tuile("+lat+","+lon+","+z+") -> z="+n.z+" x="+t[0]+" y="+y+" : "+(ok?"PRESENTE":"absente")); return ok; },
-  test:function(z,x,y){ stmt.bind([z,x,y]); const ok=stmt.step(); stmt.reset(); return ok; }};
-
- // Emprise reelle des donnees, pour empecher de partir dans le vide (et de duplicater les bords).
- let bounds=null;
- try{
-  let bx0=1e9,bx1=-1e9,by0=1e9,by1=-1e9;
-  for(const n of NIV){ const N=Math.pow(2,n.R);
-   const yN=mode.flip?N-1-n.y1:n.y0, yS=mode.flip?N-1-n.y0:n.y1;
-   const b=bboxOf(n.R,n.x0,n.x1,yN,yS);
-   bx0=Math.min(bx0,b[1]); bx1=Math.max(bx1,b[3]); by1=Math.max(by1,b[0]); by0=Math.min(by0,b[2]); }
-  if(by1>by0){ bounds=[[by0,bx0],[by1,bx1]];
-   log("Emprise des donnees : lat "+by0.toFixed(3)+".."+by1.toFixed(3)+", lon "+bx0.toFixed(3)+".."+bx1.toFixed(3)
-      +" ("+NIV.map(function(n){return "z"+n.z+":"+(n.x1-n.x0+1)+"x"+(n.y1-n.y0+1);}).join(", ")+")"); }
- }catch(e){ log("Emprise indisponible : "+e.message); }
-
- const SqlLayer=L.GridLayer.extend({
-  createTile(coords,done){
-   const nv=niveauPour(coords.z), e=Math.pow(2,coords.z-nv.R);          // cases Leaflet par tuile de la base
-   const xi=Math.floor(coords.x/e), yi=Math.floor(coords.y/e);          // tuile de la vue, avant conventions
-   let x=xi, y=yi;
-   if(mode.flip) y=Math.pow(2,nv.R)-1-y;                                 // sens des rangees, sur la grille du niveau
-   if(mode.swap){ const t=x; x=y; y=t; }                                 // colonnes/rangees inversees
-   const ie=coords.x-xi*e, je=coords.y-yi*e;                             // place de la case DANS la tuile
-   const caseEl=document.createElement("div"); caseEl.style.overflow="hidden";
-   const img=document.createElement("img"); img.alt=""; img.decoding="async";
-   img.style.cssText="position:absolute;max-width:none;width:"+(e*T0)+"px;height:"+(e*T0)+"px;left:"+(-ie*T0)+"px;top:"+(-je*T0)+"px";
-   caseEl.appendChild(img);
-   const vide=function(){ done(null,caseEl); };
-   const born=Math.pow(2,nv.R);
-   if(x<0||x>=born||y<0||y>=born){ vide(); return caseEl; }              // hors monde : rien a lire
-   try{
-    stmt.bind([nv.z,x,y]);
-    if(stmt.step()){
-     const d=stmt.getAsObject().image;
-     if(!d||!d.length){ misses++; vide(); }
-     else{
-      hits++;
-      if(hits===1){ const s=imgSize(d);
-       log("Première tuile : z="+nv.z+" x="+x+" y="+y+" -> "+d.length+" octets "+(s?(s.type+" "+s.w+"x"+s.h):"")
-          +", affichee a "+(e*T0)+"px dans une case de "+T0+"px"); }
-      const riff=d[0]===0x52&&d[1]===0x49&&d[2]===0x46&&d[3]===0x46&&d[8]===0x57&&d[9]===0x45&&d[10]===0x42&&d[11]===0x50;
-      const type=(d[0]===0x89&&d[1]===0x50)?"image/png":(d[0]===0xFF&&d[1]===0xD8)?"image/jpeg":
-                 (d[0]===0x47&&d[1]===0x49&&d[2]===0x46)?"image/gif":riff?"image/webp":"image/png";
-      const url=URL.createObjectURL(new Blob([d],{type:type})); urls.add(url);
-      img.onload=function(){ URL.revokeObjectURL(url); urls.delete(url); done(null,caseEl); };
-      img.onerror=function(){ URL.revokeObjectURL(url); urls.delete(url);
-                              console.warn("[carte] image illisible : "+d.length+" octets en "+type);
-                              done(Error("image illisible"),caseEl); };
-      img.src=url;
-     }
-    }else{
-     misses++;
-     if(misses===1) log("Premier MISS -> SELECT image FROM tiles WHERE z="+nv.z+" AND x="+x+" AND y="+y+(mode.useS?" AND s=0":""));
-     if(misses>=30&&hits===0){ etat("AUCUNE tuile trouvee ("+misses+" requetes vides)"); panneau(true); }
-     vide();
-    }
-   }catch(err){ done(err,caseEl); }
-   finally{ stmt.reset(); }
-   return caseEl;
-  }
- });
-
- function etat(msg){
-  status.textContent=(msg?msg+" - ":"")+"niveaux "+NIV.map(function(n){return n.res;}).join("/")
-    +" | "+nomMode+" | plage "+zmin+".."+zmax+" - tuiles OK "+hits+"/"+(hits+misses)+" - rapport : window.__carteDiag.pan()";
- }
- function panneau(auto){
-  if(panneau.ok) return; panneau.ok=true;
-  const box=document.createElement("div");
-  box.setAttribute&&box.setAttribute("id","carte-diag");
-  box.style.cssText="position:fixed;right:8px;bottom:8px;max-width:56ch;max-height:62vh;overflow:auto;z-index:9999;"
-   +"background:#12161c;color:#dfe6ee;font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;padding:10px 12px;border:1px solid #2b3644;border-radius:8px;box-shadow:0 6px 24px rgba(0,0,0,.35)";
-  const pre=document.createElement("pre"); pre.style.cssText="margin:0;white-space:pre-wrap"; pre.textContent=rapport.join("\n");
-  const bar=document.createElement("div"); bar.style.cssText="display:flex;gap:6px;margin-bottom:8px";
-  const cp=document.createElement("button"); cp.textContent="Copier"; cp.style.cssText="font:inherit;padding:2px 8px";
-  cp.onclick=function(){ try{ navigator.clipboard&&navigator.clipboard.writeText(rapport.join("\n")); }catch(e){} };
-  const cl=document.createElement("button"); cl.textContent="Fermer"; cl.style.cssText="font:inherit;padding:2px 8px";
-  cl.onclick=function(){ box.parentNode&&box.parentNode.removeChild(box); };
-  bar.appendChild(cp); bar.appendChild(cl); box.appendChild(bar); box.appendChild(pre);
-  document.getElementById("map").appendChild(box);
- }
- window.__carteDiag.pan=function(){ panneau(false); };
-
- // Pas d'aimantation du zoom sur les niveaux : niveauPour() interpole deja d'un niveau a l'autre.
- // Avec zoomSnap:0, un setZoom dans zoomend annule chaque cran de molette (la vue retombe sans cesse).
- const opts={center:deplacer||CENTER,zoom:z0,minZoom:zmin,maxZoom:zmax,zoomSnap:0,zoomDelta:1,
-             wheelPxPerZoomLevel:90, bounceAtZoomLimits:false,           // pas de retour elastique "ca repart en arriere"
-             wrap:false, worldCopyJump:false};                           // pas de copie du monde -> plus de kaleidoscope
- if(bounds&&L.latLngBounds){ const pad=0.15*(bounds[1][0]-bounds[0][0]), padx=0.15*(bounds[1][1]-bounds[0][1]);
-  opts.maxBounds=L.latLngBounds([[bounds[0][0]-pad,bounds[0][1]-padx],[bounds[1][0]+pad,bounds[1][1]+padx]]);
-  opts.maxBoundsViscosity=0.75; }
- const map=L.map("map",opts);
 window.vosgesMap = map;
-window.map = map; // optionnel, si vous gardez la compatibilité
+window.map = map;
 window.dispatchEvent(new CustomEvent("vosges:map-ready", { detail: { map } }));
 
- if(deplacer) log("La carte a ete recentree sur les donnees trouvees.");
- new SqlLayer({tileSize:T0,keepBuffer:2,updateWhenZooming:false}).addTo(map);
- requestAnimationFrame(function(){ map.invalidateSize(); });
- addEventListener("resize",function(){ map.invalidateSize(); });
- map.on("zoomend",function(){ etat("Zoom "+map.getZoom().toFixed(1)+" (niveau base z="+niveauPour(Math.round(map.getZoom())).z+")"); });
- map.on("moveend",function(){ etat("Zoom "+map.getZoom().toFixed(1)); });
- addEventListener("pagehide",function(){ for(const u of urls) URL.revokeObjectURL(u); urls.clear(); if(stmt) stmt.free(); if(db) db.close(); });
- etat(pyr?"Carte prête - pyramide "+NIV.map(function(n){return n.res;}).join("/"):"Carte prête");
- if(!mode.centre){ panneau(true); etat("ATTENTION : aucune tuile au point demande"); }
+/* ---------- Outils carte ---------- */
+document.getElementById("btnZoomIn").onclick  = () => map.zoomIn();
+document.getElementById("btnZoomOut").onclick = () => map.zoomOut();
+/* Bouton "zoom tout" (anciennement boussole) : cadre Épinal -> Bâle.
+   L'icône du bouton est définie dans le CSS (#btnCompass). */
+const btnCompass = document.getElementById("btnCompass");
+btnCompass.title = "Zoom tout : d'Épinal à Bâle";
+btnCompass.setAttribute("aria-label", "Zoom tout : d'Épinal à Bâle");
+btnCompass.onclick = () => {
+  map.fitBounds(RECENTER_BOUNDS, { padding: [20, 20] });
+  map.setBearing && map.setBearing(0);
+};
+
+/* Bouton de recentrage sur ma position, juste au-dessus du bouton + */
+const btnZoomIn = document.getElementById("btnZoomIn");
+const btnLocate = document.createElement("button");
+btnLocate.id = "btnLocate";
+btnLocate.className = "icon-btn";
+btnLocate.type = "button";
+btnLocate.title = "Recentrer sur ma position";
+btnLocate.setAttribute("aria-label", "Recentrer sur ma position");
+btnLocate.innerHTML =
+  '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+  'stroke-width="2" stroke-linecap="round">' +
+  '<circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/>' +
+  '<path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>';
+const mapTools = document.getElementById("mapTools");
+if(mapTools && btnZoomIn.parentNode === mapTools){
+  mapTools.insertBefore(btnLocate, btnZoomIn);
+} else if(mapTools){
+  mapTools.prepend(btnLocate);
+} else {
+  btnZoomIn.parentNode.insertBefore(btnLocate, btnZoomIn);
 }
-start().catch(function(e){ console.error(e); status.textContent="Erreur : "+(e&&e.message); });
+console.info("Bouton position ajouté :", btnLocate);
+
+let locateMarker = null;
+let locateCircle = null;
+btnLocate.onclick = () => {
+  if(!navigator.geolocation){
+    setStatus("Géolocalisation non disponible sur cet appareil.");
+    return;
+  }
+  setStatus("Recherche de votre position…");
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      const latlng = [pos.coords.latitude, pos.coords.longitude];
+      if(locateMarker) locateMarker.remove();
+      if(locateCircle) locateCircle.remove();
+      locateCircle = L.circle(latlng, {
+        radius: pos.coords.accuracy,
+        color: "#309CA6", weight: 1, fillColor: "#309CA6", fillOpacity: 0.15
+      }).addTo(map);
+      locateMarker = L.circleMarker(latlng, {
+        radius: 7, color: "#fff", weight: 2, fillColor: "#309CA6", fillOpacity: 1
+      }).addTo(map).bindPopup("Vous êtes ici").openPopup();
+      map.flyTo(latlng, Math.max(map.getZoom(), 15));
+      setStatus("Position trouvée (±" + Math.round(pos.coords.accuracy) + " m).");
+    },
+    (err) => {
+      const messages = {
+        1: "Position refusée : autorisez la géolocalisation dans le navigateur.",
+        2: "Position introuvable pour le moment.",
+        3: "La recherche de position a pris trop de temps."
+      };
+      setStatus(messages[err.code] || "Erreur de géolocalisation.");
+    },
+    { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+  );
+};
+
+/* ---------- État ---------- */
+function setStatus(msg){ if(status) status.textContent = msg; }
+setStatus("Carte prête");
+
+/* ---------- Menu hamburger ---------- */
+const sidePanel = document.getElementById("sidePanel");
+const btnMenu = document.getElementById("btnMenu");
+const btnClosePanel = document.getElementById("btnClosePanel");
+
+btnMenu.onclick = () => sidePanel.classList.toggle("hidden");
+btnClosePanel.onclick = () => sidePanel.classList.add("hidden");
+map.on("click", () => sidePanel.classList.add("hidden"));
+
+/* ---------- Recherche de lieu (loupe, Nominatim / OpenStreetMap) ---------- */
+const searchForm = document.createElement("form");
+searchForm.id = "placeSearch";
+searchForm.innerHTML =
+  '<input type="search" placeholder="Rechercher un lieu…" aria-label="Rechercher un lieu">' +
+  '<button type="submit" title="Rechercher" aria-label="Rechercher">🔍</button>' +
+  '<div id="placeResults" hidden></div>';
+/* Dans le volet menu du visiteur, en haut, pour libérer la carte */
+const panelBody = document.querySelector("#sidePanel .panel-body");
+(panelBody || document.body).prepend(searchForm);
+
+const searchInput   = searchForm.querySelector("input");
+const searchResults = searchForm.querySelector("#placeResults");
+let searchMarker = null;
+
+function hideSearchResults(){
+  searchResults.hidden = true;
+  searchResults.innerHTML = "";
+}
+
+searchForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const q = searchInput.value.trim();
+  if(!q) return;
+  setStatus("Recherche : " + q + "…");
+  try {
+    /* viewbox = cadre Épinal-Bâle, en zone préférée (les lieux hors cadre restent trouvables) */
+    const url = "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5" +
+      "&accept-language=fr&viewbox=6.30,48.28,7.75,47.45&q=" + encodeURIComponent(q);
+    const res = await fetch(url);
+    if(!res.ok) throw new Error("HTTP " + res.status);
+    const lieux = await res.json();
+
+    searchResults.innerHTML = "";
+    if(!lieux.length){
+      const div = document.createElement("div");
+      div.className = "place-none";
+      div.textContent = "Aucun lieu trouvé.";
+      searchResults.appendChild(div);
+      searchResults.hidden = false;
+      setStatus("Aucun lieu trouvé : " + q);
+      return;
+    }
+
+    lieux.forEach(lieu => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = lieu.display_name;
+      b.onclick = () => {
+        const lat = parseFloat(lieu.lat), lon = parseFloat(lieu.lon);
+        if(searchMarker) searchMarker.remove();
+        const popup = document.createElement("div");
+        popup.textContent = lieu.display_name;
+        searchMarker = L.marker([lat, lon]).addTo(map).bindPopup(popup).openPopup();
+        map.flyTo([lat, lon], Math.max(map.getZoom(), 14));
+        hideSearchResults();
+        sidePanel.classList.add("hidden"); /* refermer le volet pour voir le lieu */
+        setStatus(lieu.display_name);
+      };
+      searchResults.appendChild(b);
+    });
+    searchResults.hidden = false;
+    setStatus(lieux.length + " résultat(s) pour : " + q);
+  } catch(err){
+    console.error(err);
+    setStatus("Erreur de recherche : " + err.message);
+  }
+});
+
+searchInput.addEventListener("keydown", (e) => {
+  if(e.key === "Escape") hideSearchResults();
+});
+document.addEventListener("click", (e) => {
+  if(!searchForm.contains(e.target)) hideSearchResults();
+});
+
+/* À l'ouverture du volet, placer le curseur dans la recherche */
+btnMenu.addEventListener("click", () => {
+  if(!sidePanel.classList.contains("hidden")) searchInput.focus();
+});
+
+/* ---------- Petit Poucet : enregistrement du parcours ---------- */
+const btnPoucet = document.createElement("button");
+btnPoucet.id = "btnPoucet";
+btnPoucet.className = "menu-btn";
+btnPoucet.type = "button";
+btnPoucet.textContent = "👣 Petit Poucet ";
+btnPoucet.title = "Petit Poucet : enregistrer mon parcours";
+btnPoucet.setAttribute("aria-label", "Petit Poucet : enregistrer mon parcours");
+/* En haut du volet menu, avant la recherche */
+const panelBodyTop = document.querySelector("#sidePanel .panel-body");
+if(panelBodyTop) panelBodyTop.insertBefore(btnPoucet, searchForm);
+
+const panelBodyPoucet = document.querySelector("#sidePanel .panel-body");
+const btnExportGPX = document.createElement("button");
+btnExportGPX.className = "menu-btn";
+btnExportGPX.type = "button";
+btnExportGPX.textContent = "⬇️ 👣 GPX";
+const btnClearPoucet = document.createElement("button");
+btnClearPoucet.className = "menu-btn";
+btnClearPoucet.type = "button";
+btnClearPoucet.textContent = "❌ Effacer👣";
+if(panelBodyPoucet) panelBodyPoucet.append(btnExportGPX, btnClearPoucet);
+
+let poucetPoints = [];        // [lat, lon, altitude, heure]
+let poucetLine = null;
+let poucetMarker = null;
+let poucetWatch = null;
+let poucetDistance = 0;
+let wakeLock = null;
+
+function poucetStatus(prefix){
+  const km = (poucetDistance / 1000).toFixed(2).replace(".", ",");
+  setStatus(prefix + " : " + km + " km • " + poucetPoints.length + " points");
+}
+function poucetDraw(){
+  const latlngs = poucetPoints.map(p => [p[0], p[1]]);
+  if(poucetLine) poucetLine.setLatLngs(latlngs);
+  else if(latlngs.length) poucetLine = L.polyline(latlngs, {
+    color: "#e67e22", weight: 4, opacity: 0.95
+  }).addTo(map);
+  if(latlngs.length){
+    const last = latlngs[latlngs.length - 1];
+    if(poucetMarker) poucetMarker.setLatLng(last);
+    else poucetMarker = L.circleMarker(last, {
+      radius: 6, color: "#fff", weight: 2, fillColor: "#e67e22", fillOpacity: 1
+    }).addTo(map);
+  }
+}
+function poucetSave(){
+  try { localStorage.setItem("petitPoucet", JSON.stringify(poucetPoints)); } catch(e){}
+}
+async function poucetWakeLock(){
+  /* Empêche la mise en veille de l'écran pendant l'enregistrement, si le navigateur le permet */
+  try {
+    if("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen");
+  } catch(e){ /* refusé ou non supporté : l'enregistrement continue quand même */ }
+}
+function poucetStop(){
+  if(poucetWatch !== null) navigator.geolocation.clearWatch(poucetWatch);
+  poucetWatch = null;
+  if(wakeLock){ wakeLock.release().catch(() => {}); wakeLock = null; }
+  btnPoucet.classList.remove("poucet-active");
+  btnPoucet.textContent = poucetPoints.length
+    ? "👣 Petit Poucet : reprendre l'enregistrement"
+    : "👣 Petit Poucet : enregistrer mon parcours";
+  btnPoucet.title = "Petit Poucet : enregistrer mon parcours";
+  poucetStatus("Petit Poucet arrêté");
+}
+function poucetStart(){
+  if(!navigator.geolocation){
+    setStatus("Géolocalisation non disponible sur cet appareil.");
+    return;
+  }
+  btnPoucet.classList.add("poucet-active");
+  btnPoucet.textContent = "👣 Petit Poucet : arrêter l'enregistrement";
+  btnPoucet.title = "Petit Poucet : arrêter l'enregistrement";
+  poucetStatus("Petit Poucet en cours");
+  poucetWakeLock();
+  poucetWatch = navigator.geolocation.watchPosition(
+    (pos) => {
+      const lat = pos.coords.latitude, lon = pos.coords.longitude;
+      if(poucetPoints.length && pos.coords.accuracy > 100) return;
+      if(poucetPoints.length){
+        const last = poucetPoints[poucetPoints.length - 1];
+        const d = L.latLng(last[0], last[1]).distanceTo([lat, lon]);
+        if(d < 5) return;
+        poucetDistance += d;
+      }
+      poucetPoints.push([lat, lon, pos.coords.altitude, Date.now()]);
+      poucetDraw();
+      poucetSave();
+      poucetStatus("Petit Poucet en cours");
+      if(!map.getBounds().pad(-0.2).contains([lat, lon])) map.panTo([lat, lon]);
+    },
+    (err) => setStatus("Petit Poucet : position introuvable (" + err.message + ")"),
+    { enableHighAccuracy: true, timeout: 20000, maximumAge: 5000 }
+  );
+}
+btnPoucet.onclick = () => {
+  if(poucetWatch !== null) poucetStop();
+  else poucetStart();
+};
+document.addEventListener("visibilitychange", () => {
+  /* Au retour sur la page, redemander le maintien de l'écran allumé */
+  if(document.visibilityState === "visible" && poucetWatch !== null) poucetWakeLock();
+});
+
+btnExportGPX.onclick = () => {
+  if(!poucetPoints.length){
+    setStatus("Petit Poucet : aucun point à exporter.");
+    return;
+  }
+  if(poucetWatch !== null &&
+     confirm("Arrêter l'enregistrement du Petit Poucet avant l'export GPX ?")){
+    poucetStop();
+  }
+  const pts = poucetPoints.map(p =>
+    '      <trkpt lat="' + p[0].toFixed(7) + '" lon="' + p[1].toFixed(7) + '">' +
+    (p[2] != null ? "<ele>" + p[2].toFixed(1) + "</ele>" : "") +
+    "<time>" + new Date(p[3]).toISOString() + "</time></trkpt>"
+  ).join("\n");
+  const gpx = '<?xml version="1.0" encoding="UTF-8"?>\n' +
+    '<gpx version="1.1" creator="Petit Poucet" xmlns="http://www.topografix.com/GPX/1/1">\n' +
+    "  <trk><name>Petit Poucet</name><trkseg>\n" + pts + "\n  </trkseg></trk>\n</gpx>\n";
+  const d = new Date();
+  const pad = n => String(n).padStart(2, "0");
+  const name = "petit-poucet-" + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) +
+               "-" + pad(d.getHours()) + pad(d.getMinutes()) + ".gpx";
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([gpx], { type: "application/gpx+xml" }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  poucetStatus("Petit Poucet exporté (" + name + ")");
+};
+
+btnClearPoucet.onclick = () => {
+  if(poucetWatch !== null) poucetStop();
+  if(!poucetPoints.length) return;
+  if(!confirm("Effacer le parcours Petit Poucet (" + poucetPoints.length + " points) ?")) return;
+  poucetPoints = [];
+  poucetDistance = 0;
+  if(poucetLine){ poucetLine.remove(); poucetLine = null; }
+  if(poucetMarker){ poucetMarker.remove(); poucetMarker = null; }
+  try { localStorage.removeItem("petitPoucet"); } catch(e){}
+  btnPoucet.textContent = "👣 Petit Poucet : enregistrer mon parcours";
+  setStatus("Petit Poucet effacé.");
+};
+
+/* Restaurer un parcours sauvegardé (rechargement, navigateur fermé par Android…) */
+try {
+  const saved = JSON.parse(localStorage.getItem("petitPoucet") || "[]");
+  if(Array.isArray(saved) && saved.length){
+    poucetPoints = saved;
+    for(let i = 1; i < poucetPoints.length; i++){
+      poucetDistance += L.latLng(poucetPoints[i-1][0], poucetPoints[i-1][1])
+                           .distanceTo([poucetPoints[i][0], poucetPoints[i][1]]);
+    }
+    poucetDraw();
+    btnPoucet.textContent = "👣 Petit Poucet : reprendre l'enregistrement";
+  }
+} catch(e){}
+
+
+
+/* ---------- Spots vidéo ---------- */
+let spotsLayer = null;
+let spotsVisible = true;
+
+const btnToggleSpots = document.getElementById("btnToggleSpots");
+
+function updateSpotsButton() {
+  if (!btnToggleSpots) return;
+  btnToggleSpots.textContent = spotsVisible
+    ? "👁 Masquer les spots vidéo"
+    : "👁 Afficher les spots vidéo";
+}
+
+function showSpots() {
+  spotsVisible = true;
+  updateSpotsButton();
+  if (window.VideoSpots && typeof window.VideoSpots.show === "function") {
+    spotsLayer = window.VideoSpots.show(map);
+  } else {
+    console.warn("[carte] VideoSpots.js non chargé ou API manquante");
+  }
+}
+
+function hideSpots() {
+  spotsVisible = false;
+  updateSpotsButton();
+  if (spotsLayer) {
+    map.removeLayer(spotsLayer);
+    spotsLayer = null;
+  }
+  if (window.VideoSpots && typeof window.VideoSpots.hide === "function") {
+    window.VideoSpots.hide();
+  }
+}
+
+if (btnToggleSpots) {
+  btnToggleSpots.onclick = () => {
+    if (spotsVisible) hideSpots();
+    else showSpots();
+  };
+}
+
+showSpots();
+
+/* ---------- Import trace GPX/KML ---------- */
+const fileTrace = document.getElementById("fileTrace");
+const btnImportTrace = document.getElementById("btnImportTrace");
+const labelImportTrace = btnImportTrace.textContent;
+let traceLayer = null;
+
+btnImportTrace.onclick = () => {
+  if(traceLayer){
+    traceLayer.remove();
+    traceLayer = null;
+    btnImportTrace.textContent = labelImportTrace;
+    setStatus("Trace effacée.");
+  } else {
+    fileTrace.click();
+  }
+};
+
+fileTrace.onchange = async (e) => {
+  const file = e.target.files[0];
+  if(!file) return;
+  try {
+    const text = await file.text();
+    let geojson;
+    if(file.name.toLowerCase().endsWith(".kml")){
+      const parser = new DOMParser();
+      const kml = parser.parseFromString(text, "text/xml");
+      geojson = toGeoJSON.kml(kml);
+    } else {
+      geojson = parseGPX(text);
+    }
+    if(traceLayer) traceLayer.remove();
+    traceLayer = L.geoJSON(geojson, {
+      style: { color: "#c8102e", weight: 3, opacity: 0.9 }
+    }).addTo(map);
+    btnImportTrace.textContent = "Effacer la trace";
+    map.fitBounds(traceLayer.getBounds(), { padding: [40, 40] });
+    setStatus("Trace importée : " + file.name);
+  } catch(err){
+    console.error(err);
+    setStatus("Erreur import trace : " + err.message);
+  }
+  fileTrace.value = "";
+};
+
+function parseGPX(xmlText){
+  const doc = new DOMParser().parseFromString(xmlText, "text/xml");
+  const pts = [...doc.querySelectorAll("trkpt, rtept")];
+  const coords = pts.map(p => [parseFloat(p.getAttribute("lon")), parseFloat(p.getAttribute("lat"))])
+                    .filter(c => !isNaN(c[0]) && !isNaN(c[1]));
+  return {
+    type: "Feature",
+    geometry: { type: "LineString", coordinates: coords },
+    properties: {}
+  };
+}
+
+/* ============================================================
+   ADMIN
+   ============================================================ */
+const btnAdmin = document.getElementById("btnAdmin");
+const urlParams = new URLSearchParams(location.search);
+let isAdmin = urlParams.get("admin") === ADMIN_CODE;
+
+/* ---------- Références fenêtre admin ---------- */
+const adminWindow       = document.getElementById("adminWindow");
+const adminWindowHeader = document.getElementById("adminWindowHeader");
+const adminWindowClose  = document.getElementById("adminWindowClose");
+const adminStatus       = document.getElementById("adminStatus");
+const adminFormTitle    = document.getElementById("adminFormTitle");
+const inputTitre        = document.getElementById("inputTitre");
+const inputUrl          = document.getElementById("inputUrl");
+const inputLat          = document.getElementById("inputLat");
+const inputLon          = document.getElementById("inputLon");
+const sliderX           = document.getElementById("sliderX");
+const sliderY           = document.getElementById("sliderY");
+const btnToggleVerif    = document.getElementById("btnToggleVerif");
+const btnAddSpot        = document.getElementById("btnAddSpot");
+const btnUpdateSpot     = document.getElementById("btnUpdateSpot");
+const btnDeleteSpot     = document.getElementById("btnDeleteSpot");
+const btnSaveAll        = document.getElementById("btnSaveAll");
+const adminMarquee      = document.getElementById("adminMarquee");
+
+let selectedMarker    = null;
+let selectedSpotIndex = -1;
+let pendingLatLon     = null;
+let pendingAVerifier  = 0; // 0 = orange (non vérifié), 1 = cyan (vérifié)
+
+function setAdminStatus(msg){
+  if(adminStatus) adminStatus.textContent = msg;
+}
+
+/* ---------- Helper : état couleur d'un spot ---------- */
+function spotState(spot){
+  return (spot && spot.aVerifier === 0) ? "a-verifier" : "verifie";
+}
+
+/* ---------- Helper : changer l'icône d'un marqueur via VideoSpots ---------- */
+function setMarkerIcon(marker, state){
+  if(!marker) return;
+  if(window.VideoSpots && typeof window.VideoSpots.setMarkerState === "function"){
+    window.VideoSpots.setMarkerState(marker, state);
+  }
+}
+
+/* ---------- Drag & drop fenêtre admin ---------- */
+(function enableDrag(){
+  if(!adminWindowHeader) return;
+  let dragging = false, startX = 0, startY = 0, startLeft = 0, startTop = 0;
+  adminWindowHeader.addEventListener("mousedown", (e) => {
+    if(e.target.closest("button")) return;
+    dragging = true;
+    adminWindow.classList.add("dragging");
+    const rect = adminWindow.getBoundingClientRect();
+    startLeft = rect.left; startTop = rect.top;
+    startX = e.clientX; startY = e.clientY;
+    e.preventDefault();
+  });
+  document.addEventListener("mousemove", (e) => {
+    if(!dragging) return;
+    const dx = e.clientX - startX, dy = e.clientY - startY;
+    adminWindow.style.left = Math.max(0, Math.min(innerWidth - 60, startLeft + dx)) + "px";
+    adminWindow.style.top  = Math.max(48, Math.min(innerHeight - 60, startTop + dy)) + "px";
+  });
+  document.addEventListener("mouseup", () => {
+    if(dragging){ dragging = false; adminWindow.classList.remove("dragging"); }
+  });
+})();
+
+if(adminWindowClose){
+  adminWindowClose.onclick = () => adminWindow.classList.add("hidden");
+}
+
+if(adminMarquee){
+  adminMarquee.ondblclick = () => {
+    if(!isAdmin) return;
+    adminWindow.classList.toggle("hidden");
+  };
+}
+
+/* ---------- YouTube ID ---------- */
+function extractYouTubeId(input){
+  if(!input) return "";
+  const s = input.trim();
+  if(/^[A-Za-z0-9_-]{11}$/.test(s)) return s;
+  let m = s.match(/youtu\.be\/([A-Za-z0-9_-]{11})/);
+  if(m) return m[1];
+  m = s.match(/[?&]v=([A-Za-z0-9_-]{11})/);
+  if(m) return m[1];
+  m = s.match(/(?:embed|shorts)\/([A-Za-z0-9_-]{11})/);
+  if(m) return m[1];
+  return s;
+}
+
+/* ---------- Refresh marqueurs + rattachement événements ---------- */
+function refreshMarkers(){
+  if(window.VideoSpots && typeof window.VideoSpots.show === "function"){
+    window.VideoSpots.hide();
+    spotsLayer = window.VideoSpots.show(map);
+    if(isAdmin) attachAdminEvents();
+  }
+}
+
+/* ---------- Synchronisation curseurs ↔ lat/lon ---------- */
+const SLIDER_LAT_MIN = 47.85, SLIDER_LAT_MAX = 48.15;
+const SLIDER_LON_MIN = 6.90,  SLIDER_LON_MAX = 7.45;
+
+function latToSliderY(lat){
+  const t = (lat - SLIDER_LAT_MIN) / (SLIDER_LAT_MAX - SLIDER_LAT_MIN);
+  return Math.round(Math.max(0, Math.min(1, t)) * 1000);
+}
+function sliderYToLat(v){
+  const t = v / 1000;
+  return SLIDER_LAT_MIN + t * (SLIDER_LAT_MAX - SLIDER_LAT_MIN);
+}
+function lonToSliderX(lon){
+  const t = (lon - SLIDER_LON_MIN) / (SLIDER_LON_MAX - SLIDER_LON_MIN);
+  return Math.round(Math.max(0, Math.min(1, t)) * 1000);
+}
+function sliderXToLon(v){
+  const t = v / 1000;
+  return SLIDER_LON_MIN + t * (SLIDER_LON_MAX - SLIDER_LON_MIN);
+}
+
+function setCoordsFields(lat, lon){
+  inputLat.value = lat.toFixed(6);
+  inputLon.value = lon.toFixed(6);
+  sliderY.value  = latToSliderY(lat);
+  sliderX.value  = lonToSliderX(lon);
+}
+
+/* Mise à jour live du marqueur sélectionné (ou du pending) */
+function applyCoordsFromFields(){
+  const lat = parseFloat(inputLat.value);
+  const lon = parseFloat(inputLon.value);
+  if(isNaN(lat) || isNaN(lon)) return;
+  if(selectedMarker){
+    selectedMarker.setLatLng([lat, lon]);
+    const spots = window.VideoSpots?.getSpots ? window.VideoSpots.getSpots() : [];
+    if(spots[selectedSpotIndex]){
+      spots[selectedSpotIndex].lat = lat;
+      spots[selectedSpotIndex].lon = lon;
+    }
+  } else {
+    pendingLatLon = [lat, lon];
+  }
+}
+
+/* ---------- Flèches ▲▼ sur les champs lat/lon ---------- */
+document.querySelectorAll(".coord-row .arrow").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const target = document.getElementById(btn.dataset.target);
+    const dir = parseFloat(btn.dataset.dir);
+    if(!target) return;
+    const cur = parseFloat(target.value);
+    const step = 0.0001;
+    target.value = (isNaN(cur) ? 0 : cur + dir * step).toFixed(6);
+    applyCoordsFromFields();
+  });
+});
+
+inputLat.addEventListener("input", () => {
+  const lat = parseFloat(inputLat.value);
+  if(!isNaN(lat)) sliderY.value = latToSliderY(lat);
+  applyCoordsFromFields();
+});
+inputLon.addEventListener("input", () => {
+  const lon = parseFloat(inputLon.value);
+  if(!isNaN(lon)) sliderX.value = lonToSliderX(lon);
+  applyCoordsFromFields();
+});
+
+sliderY.addEventListener("input", () => {
+  const lat = sliderYToLat(parseFloat(sliderY.value));
+  inputLat.value = lat.toFixed(6);
+  applyCoordsFromFields();
+});
+sliderX.addEventListener("input", () => {
+  const lon = sliderXToLon(parseFloat(sliderX.value));
+  inputLon.value = lon.toFixed(6);
+  applyCoordsFromFields();
+});
+
+/* ---------- Toggle « À vérifier » ---------- */
+if(btnToggleVerif){
+  btnToggleVerif.addEventListener("click", () => {
+    const pressed = btnToggleVerif.getAttribute("aria-pressed") === "true";
+    const newVal = pressed ? 1 : 0; // pressed=true (actuellement "À vérifier") -> on passe à "Vérifié" (1)
+    const newPressed = !pressed;
+    btnToggleVerif.setAttribute("aria-pressed", String(newPressed));
+    btnToggleVerif.textContent = newPressed ? "⚠️ À vérifier" : "✅ Vérifié";
+
+    if(selectedMarker){
+      const spots = window.VideoSpots?.getSpots ? window.VideoSpots.getSpots() : [];
+      if(spots[selectedSpotIndex]){
+        spots[selectedSpotIndex].aVerifier = newVal;
+        setMarkerIcon(selectedMarker, newVal === 0 ? "a-verifier" : "verifie");
+      }
+    } else {
+      pendingAVerifier = newVal;
+    }
+  });
+}
+
+function setToggleVerif(aVerifier){
+  const pressed = (aVerifier === 0);
+  btnToggleVerif.setAttribute("aria-pressed", String(pressed));
+  btnToggleVerif.textContent = pressed ? "⚠️ À vérifier" : "✅ Vérifié";
+}
+
+/* ---------- Passage en mode édition / création ---------- */
+function enterCreateMode(latlng){
+  // Restaurer l'icône du précédent marqueur sélectionné
+  if(selectedMarker){
+    const prevIdx = selectedMarker._spotIndex;
+    const spots  = window.VideoSpots?.getSpots ? window.VideoSpots.getSpots() : [];
+    const prevSpot = (prevIdx != null) ? spots[prevIdx] : null;
+    if(prevSpot) setMarkerIcon(selectedMarker, spotState(prevSpot));
+  }
+
+  selectedSpotIndex = -1;
+  selectedMarker = null;
+  pendingLatLon = latlng ? [latlng.lat, latlng.lng] : null;
+  pendingAVerifier = 0;
+
+  adminFormTitle.textContent = "Nouveau spot";
+  inputTitre.value = "";
+  inputUrl.value = "";
+  if(latlng) setCoordsFields(latlng.lat, latlng.lng);
+  else { inputLat.value = ""; inputLon.value = ""; sliderX.value = 500; sliderY.value = 500; }
+  setToggleVerif(0);
+
+  btnAddSpot.style.display = "";
+  btnUpdateSpot.style.display = "none";
+  btnDeleteSpot.style.display = "none";
+  btnAddSpot.disabled = !latlng;
+  setAdminStatus(latlng
+    ? "Nouveau spot : " + latlng.lat.toFixed(6) + ", " + latlng.lng.toFixed(6)
+    : "Cliquez sur la carte pour créer un spot.");
+}
+
+function enterEditMode(idx, marker, spot){
+  // Restaurer l'icône du précédent marqueur sélectionné (si différent)
+  if(selectedMarker && selectedMarker !== marker){
+    const prevIdx = selectedMarker._spotIndex;
+    const spots  = window.VideoSpots?.getSpots ? window.VideoSpots.getSpots() : [];
+    const prevSpot = (prevIdx != null) ? spots[prevIdx] : null;
+    if(prevSpot) setMarkerIcon(selectedMarker, spotState(prevSpot));
+  }
+
+  selectedSpotIndex = idx;
+  selectedMarker = marker;
+  setMarkerIcon(marker, "selected");
+
+  adminFormTitle.textContent = "✏️ Spot sélectionné";
+  inputTitre.value = spot.titre || "";
+  inputUrl.value = spot.videoId || "";
+  setCoordsFields(spot.lat, spot.lon);
+  setToggleVerif(spot.aVerifier);
+
+  btnAddSpot.style.display = "none";
+  btnUpdateSpot.style.display = "";
+  btnDeleteSpot.style.display = "";
+  setAdminStatus("Spot sélectionné : " + (spot.titre || "(sans titre)"));
+}
+
+/* ---------- Clic carte : création (mode admin) ---------- */
+let mapClickHandler = null;
+
+function enableMapClickToAdd(){
+  if(mapClickHandler) return;
+  mapClickHandler = function(e){
+    if(!isAdmin) return;
+    // Ne pas réagir si le clic vient d'un marqueur (déjà géré par layer.click)
+    if(e.originalEvent && e.originalEvent.target.closest &&
+       e.originalEvent.target.closest(".leaflet-marker-icon")) return;
+    enterCreateMode(e.latlng);
+  };
+  map.on("click", mapClickHandler);
+}
+
+function disableMapClickToAdd(){
+  if(mapClickHandler){ map.off("click", mapClickHandler); mapClickHandler = null; }
+}
+
+/* ---------- Rattacher événements marqueurs ---------- */
+function attachAdminEvents(){
+  if(!isAdmin) return;
+  const spots = window.VideoSpots?.getSpots ? window.VideoSpots.getSpots() : [];
+  const lg    = window.VideoSpots?.getLayerGroup ? window.VideoSpots.getLayerGroup() : null;
+  if(!lg) return;
+
+  lg.eachLayer(layer => {
+    if(!(layer instanceof L.Marker)) return;
+    const idx = layer._spotIndex;
+    if(idx == null || idx < 0 || idx >= spots.length) return;
+    const spot = spots[idx];
+
+    layer.off("click"); // évite doublons
+    layer.on("click", (ev) => {
+      if(!isAdmin) return;
+      L.DomEvent.stopPropagation(ev);
+      enterEditMode(idx, layer, spot);
+    });
+  });
+}
+
+/* ---------- Ajout ---------- */
+if(btnAddSpot){
+  btnAddSpot.onclick = async () => {
+    const lat = parseFloat(inputLat.value);
+    const lon = parseFloat(inputLon.value);
+    if(isNaN(lat) || isNaN(lon)){ alert("Coordonnées manquantes"); return; }
+    const titre = inputTitre.value.trim();
+    const rawUrl = inputUrl.value.trim();
+    if(!titre){ alert("Titre obligatoire"); return; }
+    if(!rawUrl){ alert("Lien ou ID YouTube obligatoire"); return; }
+    const videoId = extractYouTubeId(rawUrl);
+    const newSpot = { titre, lat, lon, videoId, aVerifier: pendingAVerifier };
+
+    if(window.VideoSpots?.addSpot){
+      window.VideoSpots.addSpot(newSpot);
+      refreshMarkers();
+      enterCreateMode(null);
+      setAdminStatus("Spot ajouté (orange = à vérifier). Pensez à enregistrer.");
+    } else {
+      alert("API VideoSpots.addSpot indisponible");
+    }
+  };
+}
+
+/* ---------- Mise à jour ---------- */
+if(btnUpdateSpot){
+  btnUpdateSpot.onclick = () => {
+    if(selectedSpotIndex < 0) return;
+    const spots = window.VideoSpots?.getSpots ? window.VideoSpots.getSpots() : [];
+    const spot = spots[selectedSpotIndex];
+    if(!spot) return;
+
+    spot.titre   = inputTitre.value.trim() || spot.titre;
+    spot.videoId = extractYouTubeId(inputUrl.value.trim()) || spot.videoId;
+    const lat = parseFloat(inputLat.value);
+    const lon = parseFloat(inputLon.value);
+    if(!isNaN(lat)) spot.lat = lat;
+    if(!isNaN(lon)) spot.lon = lon;
+    // aVerifier déjà mis à jour en live par le toggle
+
+    const idxToReselect = selectedSpotIndex;
+    refreshMarkers();
+    // Resélectionner le même spot après refresh (par index)
+    setTimeout(() => {
+      const lg = window.VideoSpots?.getLayerGroup ? window.VideoSpots.getLayerGroup() : null;
+      const spots2 = window.VideoSpots?.getSpots ? window.VideoSpots.getSpots() : [];
+      if(!lg) return;
+      let found = null;
+      lg.eachLayer(layer => {
+        if(!(layer instanceof L.Marker)) return;
+        if(layer._spotIndex === idxToReselect) found = layer;
+      });
+      if(found && spots2[idxToReselect]){
+        enterEditMode(idxToReselect, found, spots2[idxToReselect]);
+      }
+    }, 60);
+    setAdminStatus("Spot mis à jour (couleur conservée). Pensez à enregistrer.");
+  };
+}
+
+/* ---------- Suppression (bouton + touche Del) ---------- */
+function deleteSelectedSpot(){
+  if(selectedSpotIndex < 0) return;
+  const spots = window.VideoSpots?.getSpots ? window.VideoSpots.getSpots() : [];
+  const spot = spots[selectedSpotIndex];
+  if(!spot) return;
+  if(!confirm("Supprimer le spot « " + (spot.titre || "(sans titre)") + " » ?")) return;
+  if(window.VideoSpots?.removeSpot){
+    window.VideoSpots.removeSpot(selectedSpotIndex);
+    selectedSpotIndex = -1;
+    selectedMarker = null;
+    refreshMarkers();
+    enterCreateMode(null);
+    setAdminStatus("Spot supprimé. Pensez à enregistrer.");
+  }
+}
+
+if(btnDeleteSpot) btnDeleteSpot.onclick = deleteSelectedSpot;
+
+// Touche Del — active quel que soit aVerifier
+document.addEventListener("keydown", (e) => {
+  if(!isAdmin) return;
+  if((e.key === "Delete" || e.key === "Del") && selectedSpotIndex >= 0){
+    e.preventDefault();
+    deleteSelectedSpot();
+  }
+});
+
+/* ---------- Enregistrement ---------- */
+if(btnSaveAll){
+  btnSaveAll.onclick = async () => {
+    if(!window.VideoSpots?.exportJSON){
+      alert("API VideoSpots.exportJSON indisponible");
+      return;
+    }
+    if(!confirm("Voulez-vous mettre à jour la base de données Spots Vidéos ?")) return;
+    const data = window.VideoSpots.exportJSON();
+    setAdminStatus("Enregistrement en cours…");
+    try {
+      const res = await fetch("/__save_spots", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data)
+      });
+      if(!res.ok) throw new Error("HTTP " + res.status);
+      setAdminStatus("✅ Enregistré (" + data.spotsvideo.length + " spots)");
+      setStatus("Base VideoSpots mise à jour");
+    } catch(err){
+      console.error(err);
+      setAdminStatus("❌ Erreur : " + err.message);
+      alert("Échec de l'enregistrement : " + err.message +
+            "\n\nVérifiez que serve_admin.py est lancé (python serve_admin.py).");
+    }
+  };
+}
+
+/* ---------- Activation / désactivation admin ---------- */
+function enableAdminEvents(){
+  enableMapClickToAdd();
+  adminWindow.classList.remove("hidden");
+  setAdminStatus("Mode admin activé. Cliquez sur la carte pour créer un spot.");
+  if(window.VideoSpots && typeof window.VideoSpots.show === "function"){
+    window.VideoSpots.hide();
+    spotsLayer = window.VideoSpots.show(map);
+    spotsVisible = true;
+    updateSpotsButton();
+  }
+  enterCreateMode(null);
+  attachAdminEvents();
+}
+
+function disableAdminEvents(){
+  disableMapClickToAdd();
+  adminWindow.classList.add("hidden");
+
+  // Restaurer l'icône du marqueur précédemment sélectionné
+  if(selectedMarker){
+    const prevIdx = selectedMarker._spotIndex;
+    const spots  = window.VideoSpots?.getSpots ? window.VideoSpots.getSpots() : [];
+    const prevSpot = (prevIdx != null) ? spots[prevIdx] : null;
+    if(prevSpot) setMarkerIcon(selectedMarker, spotState(prevSpot));
+  }
+  selectedSpotIndex = -1;
+  selectedMarker = null;
+  pendingLatLon = null;
+  inputLat.value = ""; inputLon.value = "";
+  inputTitre.value = ""; inputUrl.value = "";
+  sliderX.value = 500; sliderY.value = 500;
+  btnAddSpot.disabled = true;
+  if(map && map.dragging) map.dragging.enable();
+}
+
+function applyAdminMode(){
+  if(isAdmin){
+    document.body.classList.add("admin");
+    btnAdmin.textContent = "🔒 Désactiver Admin";
+    btnAdmin.classList.add("admin-active");
+    setStatus("Mode admin activé");
+    if(window.VideoSpots?.enableAdmin) window.VideoSpots.enableAdmin();
+    enableAdminEvents();
+  } else {
+    document.body.classList.remove("admin");
+    btnAdmin.textContent = "🔓 Admin";
+    btnAdmin.classList.remove("admin-active");
+    setStatus("Mode admin désactivé");
+    if(window.VideoSpots?.disableAdmin) window.VideoSpots.disableAdmin();
+    disableAdminEvents();
+  }
+}
+
+btnAdmin.onclick = () => {
+  if(isAdmin){ isAdmin = false; applyAdminMode(); return; }
+  const code = prompt("Code admin :");
+  if(code === ADMIN_CODE){ isAdmin = true; applyAdminMode(); }
+  else if(code !== null){ alert("Code incorrect"); }
+};
+
+if(isAdmin) applyAdminMode();
+
+/* ---------- Nettoyage ---------- */
+addEventListener("pagehide", () => {
+  try { map.remove(); } catch(e){}
+});
+
 })();
