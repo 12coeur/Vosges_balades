@@ -1,3 +1,611 @@
-html,body{height:100%;width:100%;margin:0;font-family:system-ui,sans-serif}
-body{display:flex;flex-direction:column}header{min-height:42px;padding:0 12px;display:flex;align-items:center;justify-content:space-between;gap:12px;color:white;background:#244b36;font-size:14px}
-#status{font-size:12px;text-align:right}#map{flex:1;min-height:0;width:100%;background:#e8e8e8}
+/* ============ Reset & base ============ */
+* { box-sizing: border-box; }
+html, body {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: 'Segoe UI', system-ui, sans-serif;
+  color: #0e1420;
+  background: #eef2f5;
+}
+
+/* ============ Header ============ */
+#topbar {
+  position: fixed;
+  top: 0; left: 0; right: 0;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  background: #309CA6;
+  color: #fff;
+  z-index: 1000;
+  box-shadow: 0 2px 8px rgba(0,0,0,.15);
+}
+#topbar strong { font-size: 15px; }
+#status {
+  margin-left: auto;
+  font-size: 12px;
+  opacity: .85;
+  max-width: 50vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ============ Carte ============ */
+#map {
+  position: fixed;
+  top: 48px; left: 0; right: 0; bottom: 0;
+  z-index: 0;
+}
+
+/* ============ Boutons icônes ============ */
+.icon-btn {
+  background: rgba(255,255,255,.15);
+  color: #fff;
+  border: 1px solid rgba(255,255,255,.25);
+  border-radius: 8px;
+  width: 36px; height: 36px;
+  font-size: 18px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background .15s;
+}
+.icon-btn:hover { background: rgba(255,255,255,.3); }
+
+/* ============ Outils carte (bas droite) ============ */
+#mapTools {
+  position: fixed;
+  right: 12px;
+  bottom: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  z-index: 900;
+}
+#mapTools .icon-btn {
+  background: #fff;
+  color: #0e1420;
+  border: 1px solid #cbd5e1;
+  box-shadow: 0 2px 8px rgba(0,0,0,.15);
+  font-size: 20px;
+}
+#mapTools .icon-btn:hover { background: #f1f5f9; }
+
+/* ============ Panneau latéral ============ */
+#sidePanel {
+  position: fixed;
+  top: 48px;
+  left: 0;
+  bottom: 0;
+  width: 280px;
+  background: #fff;
+  border-right: 1px solid #cbd5e1;
+  box-shadow: 4px 0 16px rgba(0,0,0,.1);
+  z-index: 950;
+  display: flex;
+  flex-direction: column;
+  transition: transform .25s ease;
+}
+#sidePanel.hidden { transform: translateX(-100%); }
+.panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-bottom: 1px solid #e2e8f0;
+  font-weight: 600;
+  background: #f8fafc;
+}
+.panel-header .icon-btn {
+  background: transparent;
+  color: #64748b;
+  border: none;
+  width: 28px; height: 28px;
+}
+.panel-body {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+}
+.menu-btn {
+  background: #f1f5f9;
+  color: #0e1420;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+  transition: background .15s;
+}
+.menu-btn:hover { background: #e2e8f0; }
+
+/* ============ Spots vidéo ============ */
+
+/* Conteneur Leaflet du marqueur */
+.spot-icon {
+  background: transparent;
+  border: none;
+}
+
+/* Pastille du spot — état par défaut */
+.spot-pin {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #309CA6;
+  border: 2px solid #fff;
+  box-shadow: 0 2px 6px rgba(0,0,0,.4);
+  transition: transform .15s, background .15s, box-shadow .15s;
+}
+.spot-pin:hover { transform: scale(1.25); }
+
+/* États du spot (pilotés par aVerifier + sélection admin) */
+.spot-a-verifier .spot-pin {           /* aVerifier = 0 → orange */
+  background: orange;
+  box-shadow: 0 0 8px orange;
+}
+.spot-verifie .spot-pin {              /* aVerifier = 1 → cyan */
+  background: cyan;
+  box-shadow: 0 0 8px cyan;
+}
+.spot-selected .spot-pin {             /* sélection admin → jaune */
+  background: #FFD600;
+  box-shadow: 0 0 10px #FFD600;
+  transform: scale(1.2);
+}
+
+/* Plus de drag : curseur pointeur sur les marqueurs */
+.leaflet-marker-icon.spot-icon { cursor: pointer; }
+body.admin .leaflet-marker-icon.spot-icon { cursor: pointer; }
+
+/* Popup */
+.spot-popup-wrapper .leaflet-popup-content { margin: 8px; }
+.spot-popup { font-family: system-ui, sans-serif; }
+.spot-title { font-weight: 600; font-size: 14px; margin-bottom: 6px; }
+.spot-popup .warn { color: #b45309; font-size: 11px; font-weight: normal; }
+
+/* Aucune vidéo */
+.no-video {
+  padding: 20px;
+  text-align: center;
+  background: #f1f5f9;
+  color: #64748b;
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+/* Lien "Ouvrir sur YouTube" + miniature */
+.yt-open-btn {
+  display: block;
+  margin-top: 6px;
+  padding: 6px 10px;
+  background: #00bcd4;
+  color: #000;
+  border-radius: 4px;
+  text-decoration: none;
+  font-size: 13px;
+  text-align: center;
+  font-weight: 600;
+}
+.yt-open-btn:hover { background: #00a5bb; }
+.yt-open-btn img {
+  display: block;
+  width: 100%;
+  margin-bottom: 4px;
+  border-radius: 4px;
+}
+
+/* ============ Mode admin ============ */
+body.admin #topbar { background: #7a1c1c; }
+body.admin #sidePanel { border-right-color: #7a1c1c; }
+body.admin #map { cursor: crosshair; }
+
+#btnAdmin.admin-active {
+  background: #fee2e2 !important;
+  border-color: #fca5a5 !important;
+  color: #7a1c1c !important;
+  font-weight: 600 !important;
+}
+
+/* ============ Bandeau contextuel admin ============ */
+#adminMarquee {
+  position: fixed;
+  top: 48px;
+  left: 0; right: 0;
+  height: 32px;
+  background: #7a1c1c;
+  color: #fff;
+  font-size: 12px;
+  line-height: 32px;
+  overflow: hidden;
+  z-index: 990;
+  display: none;
+  white-space: nowrap;
+}
+body.admin #adminMarquee { display: block; }
+#adminMarquee .marquee-inner {
+  display: inline-block;
+  padding-left: 100%;
+  animation: marquee 32s linear infinite;
+}
+@keyframes marquee {
+  0%   { transform: translateX(0); }
+  100% { transform: translateX(-100%); }
+}
+
+/* ============ Fenêtre flottante admin ============ */
+#adminWindow {
+  position: fixed;
+  top: 90px;
+  left: 300px;
+  width: 320px;
+  max-height: 70vh;
+  background: #fff;
+  border: 2px solid #7a1c1c;
+  border-radius: 12px;
+  box-shadow: 0 8px 32px rgba(0,0,0,.35);
+  z-index: 1200;
+  display: flex;
+  flex-direction: column;
+  font-size: 13px;
+}
+#adminWindow.hidden { display: none !important; }
+#adminWindow.dragging { opacity: .92; }
+
+#adminWindowHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  background: #7a1c1c;
+  color: #fff;
+  border-radius: 10px 10px 0 0;
+  cursor: move;
+  user-select: none;
+  font-weight: 600;
+  font-size: 13px;
+}
+#adminWindowHeader .icon-btn {
+  background: transparent;
+  color: #fff;
+  border: none;
+  width: 24px; height: 24px;
+  font-size: 16px;
+}
+
+#adminWindowBody {
+  padding: 12px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+#adminWindowBody h4 {
+  margin: 0 0 4px;
+  font-size: 13px;
+  color: #7a1c1c;
+}
+#adminWindowBody input[type="text"],
+#adminWindowBody input[type="number"] {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  font-size: 13px;
+}
+#adminWindowBody input[type="number"] {
+  text-align: center;
+  font-family: ui-monospace, monospace;
+}
+#adminWindowBody input[type="text"]:focus,
+#adminWindowBody input[type="number"]:focus {
+  outline: 2px solid #309CA6;
+  border-color: #309CA6;
+}
+#adminWindowBody .field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+#adminWindowBody .field label {
+  font-size: 11px;
+  color: #64748b;
+  font-weight: 600;
+}
+#adminWindowBody .actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+#adminWindowBody button {
+  flex: 1;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #f1f5f9;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+#adminWindowBody button.primary {
+  background: #309CA6;
+  color: #fff;
+  border-color: #288188;
+}
+#adminWindowBody button.primary:hover { background: #288188; }
+#adminWindowBody button.danger {
+  background: #fee2e2;
+  color: #7a1c1c;
+  border-color: #fca5a5;
+}
+#adminWindowBody button.danger:hover { background: #fecaca; }
+#adminWindowBody button:disabled {
+  opacity: .4;
+  cursor: not-allowed;
+}
+#adminWindowBody .coords {
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  background: #f1f5f9;
+  padding: 6px 8px;
+  border-radius: 6px;
+  color: #334155;
+}
+#adminWindowBody .status-line {
+  font-size: 11px;
+  color: #64748b;
+  min-height: 14px;
+}
+
+/* Ligne coordonnée + flèches ▲▼ */
+#adminWindowBody .coord-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+#adminWindowBody .coord-row input[type="number"] {
+  flex: 1;
+}
+#adminWindowBody .coord-row .arrow {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  flex: 0 0 28px;
+  font-size: 11px;
+  line-height: 1;
+  border-radius: 6px;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+  cursor: pointer;
+}
+#adminWindowBody .coord-row .arrow:hover { background: #e2e8f0; }
+#adminWindowBody .coord-row .arrow:active { background: #cbd5e1; }
+
+/* Curseurs X/Y */
+#adminWindowBody input[type="range"] {
+  width: 100%;
+  accent-color: #309CA6;
+  cursor: pointer;
+}
+
+/* Bouton toggle « À vérifier » */
+#adminWindowBody .toggle-btn {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #f1f5f9;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  transition: background .15s, border-color .15s;
+}
+#adminWindowBody .toggle-btn[aria-pressed="true"] {
+  background: orange;
+  border-color: #e69500;
+  color: #fff;
+}
+#adminWindowBody .toggle-btn[aria-pressed="false"] {
+  background: cyan;
+  border-color: #0097a7;
+  color: #003b40;
+}
+
+/* ============ Responsive ============ */
+@media (max-width: 600px) {
+  #sidePanel { width: 82vw; }
+  #topbar strong { font-size: 14px; }
+  #status { display: none; }
+  #adminWindow { left: 10px; width: calc(100vw - 20px); }
+}
+
+/* ============ Sélecteur de couches + bouton zoom tout ============ */
+
+/* Image Cigogne dans le carré du sélecteur de couches */
+.leaflet-control-layers .leaflet-control-layers-toggle,
+.leaflet-retina .leaflet-control-layers-toggle {
+  background-image: url(data:image/png;base64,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) !important;
+  background-size: 32px 32px;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-color: #dceef7;
+}
+
+/* Bouton "zoom tout" : remplace l'ancienne boussole (texte ou image du HTML) */
+#mapTools #btnCompass {
+  font-size: 0;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230e1420' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 4H4v5M4 4l6 6M15 4h5v5M20 4l-6 6M9 20H4v-5M4 20l6-6M15 20h5v-5M20 20l-6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 22px 22px;
+}
+#mapTools #btnCompass img { display: none; }
+
+/* ============ Recherche de lieu (loupe) ============ */
+#placeSearch {
+  display: flex;
+  flex-wrap: wrap;
+  width: 100%;
+  background: #fff;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  overflow: hidden;
+}
+#placeSearch input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  padding: 9px 10px;
+  font-size: 14px;
+  font-family: inherit;
+}
+#placeSearch > button {
+  width: 40px;
+  border: none;
+  background: #309CA6;
+  color: #fff;
+  font-size: 17px;
+  cursor: pointer;
+}
+#placeSearch > button:hover { background: #288188; }
+#placeResults {
+  flex-basis: 100%;
+  border-top: 1px solid #e2e8f0;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+#placeResults button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  background: #fff;
+  border: none;
+  border-bottom: 1px solid #f1f5f9;
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+}
+#placeResults button:hover { background: #f1f5f9; }
+#placeResults .place-none {
+  padding: 8px 10px;
+  font-size: 13px;
+  color: #64748b;
+}
+
+/* ============ Bouton recentrage sur ma position ============ */
+#mapTools #btnLocate {
+  display: inline-flex !important;
+  visibility: visible;
+  opacity: 1;
+  background: #fff;
+  color: #0e1420;
+}
+#btnLocate svg { display: block; }
+
+/* ============ Bouton Petit Poucet ============ */
+#mapTools #btnPoucet.poucet-active {
+  background: #fee2e2 !important;
+  border-color: #fca5a5 !important;
+  animation: poucet-pulse 1.6s ease-in-out infinite;
+}
+@keyframes poucet-pulse {
+  0%, 100% { box-shadow: 0 2px 8px rgba(0,0,0,.15); }
+  50% { box-shadow: 0 0 0 6px rgba(220,38,38,.25); }
+}
+/* ============ Regroupement des spots : bulles + étoile de miniatures ============ */
+/* À AJOUTER À LA FIN DE css/app.css (ou dans css/videoSpots.css) */
+
+.spot-cluster { background: transparent; border: none; }
+
+.spot-bubble {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: rgba(48,156,166,.93);
+  color: #fff;
+  font-weight: 700;
+  font-family: 'Segoe UI', system-ui, sans-serif;
+  border: 3px solid #fff;
+  box-shadow: 0 2px 8px rgba(0,0,0,.45), 0 0 0 4px rgba(48,156,166,.25);
+  cursor: pointer;
+  user-select: none;
+  animation: bubble-in .18s ease-out;
+  transition: transform .15s;
+}
+.spot-bubble:hover { transform: scale(1.1); }
+@keyframes bubble-in { from { transform: scale(.4); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+
+/* Calque de l'étoile : couvre la carte, au-dessus des marqueurs, sous les boutons */
+.spot-star {
+  position: absolute;
+  inset: 0;
+  z-index: 700;
+  pointer-events: none;      /* seules les miniatures captent la souris */
+  overflow: hidden;
+}
+.spot-star svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.spot-star line {
+  stroke: #309CA6;
+  stroke-width: 2;
+  stroke-linecap: round;
+  opacity: .75;
+}
+
+.spot-star-thumb {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 64px;
+  height: 48px;
+  border-radius: 6px;
+  border: 3px solid cyan;            /* vérifié */
+  background: #0e1420;
+  color: #94a3b8;
+  overflow: hidden;
+  pointer-events: auto;
+  box-shadow: 0 2px 8px rgba(0,0,0,.5);
+  animation: star-in .2s ease-out both;
+  transition: transform .15s;
+}
+.spot-star-thumb.a-verifier { border-color: orange; }   /* à vérifier */
+.spot-star-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.spot-star-thumb:hover { transform: scale(1.5); z-index: 5; }
+@keyframes star-in { from { transform: scale(.3); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+
+/* « +N » quand toutes les miniatures ne tiennent pas dans la fenêtre */
+.spot-star-more {
+  position: absolute;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  border: 3px solid #fff;
+  background: #0e1420;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 700;
+  pointer-events: auto;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0,0,0,.5);
+}
+.spot-star-more:hover { background: #309CA6; }
