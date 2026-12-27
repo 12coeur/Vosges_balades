@@ -1,25 +1,136 @@
 <!doctype html>
 <html lang="fr">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#309CA6">
-<link rel="stylesheet" href="./css/videoSpots.css">
-<link rel="manifest" href="./manifest.json">
 <link rel="stylesheet" href="./css/leaflet.css">
 <link rel="stylesheet" href="./css/app.css">
+<link rel="manifest" href="./manifest.json">
 <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
 <title>Vosges balades JLH</title>
 </head>
-<body><header><strong>Carte des Vosges</strong><span id="status">Chargement…</span></header>
+<body>
 
+<header id="topbar">
+  <button id="btnMenu" class="icon-btn" aria-label="Menu">☰</button>
+  <strong>Carte des Vosges</strong>
+  <span id="status">Chargement…</span>
+</header>
 
 <main id="map"></main>
-<!-- Scripts locaux dans js/ -->
-<script src="./js/leaflet.js"></script>
-<script src="./js/sql-wasm.js"></script>
-<script src="./js/carte.js"></script>
-<script src="admin-glide.js"></script>
 
+<!-- Panneau latéral -->
+<aside id="sidePanel" class="hidden">
+  <div class="panel-header">
+    <span id="panelTitle">Menu</span>
+    <button id="btnClosePanel" class="icon-btn">✕</button>
+  </div>
+  <div class="panel-body">
+    <button id="btnToggleSpots" class="menu-btn">👁 Masquer les spots vidéo</button>
+    <button id="btnImportTrace" class="menu-btn">📥 Importer une trace (GPX/KML)</button>
+    <button id="btnAdmin" class="menu-btn">🔓 Admin</button>
+    <input type="file" id="fileTrace" accept=".gpx,.kml" hidden>
+  </div>
+</aside>
+
+<!-- Bandeau contextuel admin -->
+<div id="adminMarquee" aria-hidden="true">
+  <span class="marquee-inner">
+    En mode Admin, tu peux cliquer n'importe où pour ajouter un nouveau spot vidéo.
+    Tu peux changer la position d'un spot existant avec les coordonnées.
+    Avec la touche Supp, tu peux l'enlever.
+    N'oublie pas d'enregistrer si tu es sûr des modifications apportées.
+  </span>
+</div>
+
+<!-- Fenêtre flottante admin -->
+<div id="adminWindow" class="hidden">
+  <div id="adminWindowHeader">
+    <span>Administration des spots</span>
+    <button id="adminWindowClose" class="icon-btn" aria-label="Fermer">✕</button>
+  </div>
+<div id="adminWindowBody">
+
+  <div id="adminForm">
+    <h4 id="adminFormTitle">Nouveau spot</h4>
+
+    <div class="field">
+      <label for="inputTitre">Titre</label>
+      <input type="text" id="inputTitre" placeholder="">
+    </div>
+
+    <div class="field">
+      <label for="inputUrl">Lien YouTube (ou ID)</label>
+      <input type="text" id="inputUrl" placeholder="https://youtu.be/XXXXXXXXXXX">
+    </div>
+
+    <div class="field">
+      <label>Latitude</label>
+      <div class="coord-row">
+        <button type="button" class="arrow" data-target="inputLat" data-dir="-1" aria-label="Diminuer latitude">▼</button>
+        <input type="number" id="inputLat" step="0.0001" inputmode="decimal">
+        <button type="button" class="arrow" data-target="inputLat" data-dir="1" aria-label="Augmenter latitude">▲</button>
+      </div>
+    </div>
+
+    <div class="field">
+      <label>Longitude</label>
+      <div class="coord-row">
+        <button type="button" class="arrow" data-target="inputLon" data-dir="-1" aria-label="Diminuer longitude">▼</button>
+        <input type="number" id="inputLon" step="0.0001" inputmode="decimal">
+        <button type="button" class="arrow" data-target="inputLon" data-dir="1" aria-label="Augmenter longitude">▲</button>
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="sliderX">Curseur X (Longitude)</label>
+      <input type="range" id="sliderX" min="0" max="1000" value="500">
+    </div>
+
+    <div class="field">
+      <label for="sliderY">Curseur Y (Latitude)</label>
+      <input type="range" id="sliderY" min="0" max="1000" value="500">
+    </div>
+
+    <div class="field">
+      <button type="button" id="btnToggleVerif" class="toggle-btn" aria-pressed="true">
+        ⚠️ À vérifier
+      </button>
+    </div>
+
+    <div class="actions">
+      <button id="btnAddSpot" class="primary">Ajouter</button>
+      <button id="btnUpdateSpot" class="primary" style="display:none">Mettre à jour</button>
+      <button id="btnDeleteSpot" class="danger" style="display:none">Supprimer</button>
+    </div>
+  </div>
+
+  <hr>
+
+  <div class="actions">
+    <button id="btnSaveAll" class="primary">💾 Enregistrer</button>
+  </div>
+  <div class="status-line" id="adminStatus"></div>
+</div>
+
+</div>
+
+<!-- Outils carte -->
+<div id="mapTools">
+  <button id="btnZoomIn" class="icon-btn" aria-label="Zoom +">+</button>
+  <button id="btnZoomOut" class="icon-btn" aria-label="Zoom -">−</button>
+  <button id="btnCompass" class="icon-btn" aria-label="Recentrer">🧭</button>
+</div>
+
+<!-- Scripts locaux -->
+<script src="./js/leaflet.js"></script>
 <script src="./js/videoSpots.js"></script>
-<script>if("serviceWorker" in navigator){addEventListener("load",()=>navigator.serviceWorker.register("./sw.js").catch(console.error));}</script>
-</body></html>
+<script src="./js/carte.js"></script>
+<script>
+if("serviceWorker" in navigator){
+  addEventListener("load",()=>navigator.serviceWorker.register("./sw.js").catch(console.error));
+}
+</script>
+</body>
+</html>
