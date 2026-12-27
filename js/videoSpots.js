@@ -1,650 +1,397 @@
-(function () {
-  const JSON_URL = './VidéoSpots.json';
-  const SAVE_ENDPOINT = '/__save_spots';
-  const IS_ADMIN = new URLSearchParams(window.location.search).get('admin') === '1';
+(() => {
+"use strict";
 
-  let mapRef = null;
-  let spots = [];
-  let layerGroup = null;
-  let selectedIndex = -1;
-  let hoveredIndex = -1;
-  let glidingIndex = -1;
-  const markersByIndex = new Map();
-  let tempMarker = null;
-  let dirty = false;
-  let fileHandle = null;
+let spots = [];
+let layerGroup = null;
+let mapRef = null;
+let boundMap = null;
+let adminMode = false;
 
-  // Diamètre des points en fonction du niveau de tuile (zoom)
-  function getDotDiameter(zoom) {
-    if (zoom <= 9) return 10;
-    if (zoom <= 11) return 14;
-    if (zoom <= 13) return 18;
-    if (zoom === 14) return 22;
-    return 26; // zoom >= 15
-  }
+const SPOTS_URL = "./VideoSpots.json";
 
-  // Filtre / extrait l'ID court YouTube (11 caractères) depuis une URL ou un ID brut
-  function extractYouTubeId(input) {
-    if (!input) return '';
-    const raw = String(input).trim();
+/* ---------- Réglages du regroupement ---------- */
+const PIN_R         = 11;   // rayon (px) d'un disque de spot = 22 px / 2 (cf. .spot-pin)
+const BUBBLE_MIN_D  = 30;   // diamètre (px) d'une bulle de 2 spots
+const BUBBLE_STEP   = 5;    // + 5 px de diamètre par spot supplémentaire
+const BUBBLE_MAX_D  = 72;   // plafond du diamètre
 
-    // ID direct (11 caractères)
-    if (/^[A-Za-z0-9_-]{11}$/.test(raw)) return raw;
+/* ---------- Réglages de l'étoile de miniatures ---------- */
+const STAR_W        = 64;   // largeur d'une miniature (px)
+const STAR_H        = 48;   // hauteur d'une miniature (px)
+const STAR_MARGIN   = 8;    // marge minimale avec le bord de la carte
+const STAR_RINGS    = 4;    // nombre maximal de couronnes
+const STAR_MAX      = 24;   // nombre maximal de miniatures (au-delà : bouton « +N » qui zoome)
 
-    // Recherche ciblée sur formats youtu.be, watch?v=, shorts/, embed/, live/, v=
-    const match = raw.match(
-      /(?:youtu\.be\/|v=|\/shorts\/|\/embed\/|\/live\/|\/v\/)([A-Za-z0-9_-]{11})/
-    );
-    if (match) return match[1];
+async function loadJSON(){
+  const res = await fetch(SPOTS_URL + "?v=" + Date.now());
+  if(!res.ok) throw new Error("Impossible de charger " + SPOTS_URL);
+  const data = await res.json();
+  spots = (data.spotsvideo || []).map(s => ({ ...s, _dirty: false }));
+  return spots;
+}
 
-    try {
-      const url = new URL(raw.startsWith('http') ? raw : 'https://' + raw);
-      const v = url.searchParams.get('v');
-      if (v && /^[A-Za-z0-9_-]{11}$/.test(v)) return v;
-    } catch (_) {}
+/* ---------- Icône selon état ---------- */
+// état : "a-verifier" (orange, aVerifier=0) | "verifie" (cyan, aVerifier=1) | "selected" (jaune)
+function spotIcon(state){
+  return L.divIcon({
+    className: "spot-icon spot-" + state,
+    html: '<div class="spot-pin"></div>',
+    iconSize: [22, 22],
+    iconAnchor: [11, 11]
+  });
+}
 
-    return '';
-  }
+function stateFromSpot(spot){
+  return (spot.aVerifier === 0) ? "a-verifier" : "verifie";
+}
 
-  function isRealLeafletMap(candidate) {
-    return Boolean(
-      candidate &&
-      typeof L !== 'undefined' &&
-      candidate instanceof L.Map &&
-      typeof candidate.addLayer === 'function'
-    );
-  }
+function buildPopup(spot){
+  const hasVideo = spot.videoId && spot.videoId.length > 0;
+  const thumb = hasVideo
+    ? `https://img.youtube.com/vi/${spot.videoId}/hqdefault.jpg`
+    : "";
 
-  function findLeafletMap() {
-    if (isRealLeafletMap(window.vosgesMap)) return window.vosgesMap;
-    if (isRealLeafletMap(window.map)) return window.map;
+  const videoHtml = hasVideo
+    ? `<a href="https://www.youtube.com/watch?v=${spot.videoId}"
+          target="_blank" rel="noopener noreferrer"
+          class="yt-open-btn">
+         <img src="${thumb}" alt="Miniature" style="width:100%;border-radius:4px">
+         <span>▶ Ouvrir sur YouTube</span>
+       </a>`
+    : `<div class="no-video">Aucune vidéo</div>`;
 
-    for (const key of Object.keys(window)) {
-      try {
-        const val = window[key];
-        if (isRealLeafletMap(val)) return val;
-      } catch (_) {}
+  const warn = (spot.aVerifier === 0) ? '<span class="warn">⚠ à vérifier</span>' : '';
+
+  return `<div class="spot-popup">
+    <div class="spot-title">${escapeHtml(spot.titre)} ${warn}</div>
+    ${videoHtml}
+  </div>`;
+}
+
+function escapeHtml(s){
+  return String(s).replace(/[&<>"']/g, c => ({
+    "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"
+  })[c]);
+}
+
+/* ============================================================
+   REGROUPEMENT DES DISQUES SÉCANTS (recalculé à chaque zoom)
+   ============================================================ */
+function bubbleDiameter(n){
+  return Math.min(BUBBLE_MAX_D, BUBBLE_MIN_D + BUBBLE_STEP * (n - 2));
+}
+function itemRadius(n){
+  return n > 1 ? bubbleDiameter(n) / 2 : PIN_R;
+}
+
+/* Retourne une liste de groupes { idx:[indices de spots], latlng } */
+function computeGroups(){
+  const z = mapRef.getZoom();
+  let items = [];
+  spots.forEach((s, i) => {
+    if(isNaN(s.lat) || isNaN(s.lon)) return;
+    items.push({ idx: [i], p: mapRef.project([s.lat, s.lon], z), n: 1, r: PIN_R });
+  });
+
+  /* Fusionne tant que deux disques (ou bulles) se coupent */
+  let changed = true;
+  while(changed){
+    changed = false;
+    for(let i = 0; i < items.length; i++){
+      for(let j = i + 1; j < items.length; j++){
+        const a = items[i], b = items[j];
+        const dx = a.p.x - b.p.x, dy = a.p.y - b.p.y;
+        if(Math.hypot(dx, dy) < a.r + b.r){
+          const n = a.n + b.n;
+          items[i] = {
+            idx: a.idx.concat(b.idx),
+            p: L.point((a.p.x * a.n + b.p.x * b.n) / n, (a.p.y * a.n + b.p.y * b.n) / n),
+            n,
+            r: itemRadius(n)
+          };
+          items.splice(j, 1);
+          j = i;            // la bulle a changé : on la re-teste avec les suivants
+          changed = true;
+        }
+      }
     }
-    return null;
+  }
+  return items.map(it => ({ idx: it.idx, latlng: mapRef.unproject(it.p, z) }));
+}
+
+/* ============================================================
+   ÉTOILE DE MINIATURES (survol d'une bulle)
+   ============================================================ */
+let star = null;
+let starKey = null;
+let starTimer = null;
+let starOpenedAt = 0;
+
+function cancelStarClose(){ clearTimeout(starTimer); }
+function scheduleStarClose(){
+  clearTimeout(starTimer);
+  starTimer = setTimeout(closeStar, 300);
+}
+function closeStar(){
+  clearTimeout(starTimer);
+  if(star){ star.remove(); star = null; }
+  starKey = null;
+}
+
+/* Positions des miniatures, en pixels dans la fenêtre de la carte :
+   couronnes successives autour de la bulle, en ne gardant que les places
+   qui tiennent entièrement dans la fenêtre. */
+function starSlots(c, size, D, n){
+  const out = [];
+  const hw = STAR_W / 2, hh = STAR_H / 2;
+  for(let k = 0; k < STAR_RINGS && out.length < n; k++){
+    const r = D / 2 + 70 + k * (STAR_H + 16);
+    const cap = Math.max(1, Math.floor(2 * Math.PI * r / (STAR_W + 16)));
+    const count = Math.min(cap, n - out.length);
+    const off = -Math.PI / 2 + (k % 2 ? Math.PI / count : 0);
+    for(let i = 0; i < count; i++){
+      const a = off + i * 2 * Math.PI / count;
+      const x = c.x + r * Math.cos(a), y = c.y + r * Math.sin(a);
+      if(x - hw >= STAR_MARGIN && x + hw <= size.x - STAR_MARGIN &&
+         y - hh >= STAR_MARGIN && y + hh <= size.y - STAR_MARGIN){
+        out.push({ x, y });
+      }
+    }
+  }
+  return out;
+}
+
+function zoomToGroup(group){
+  closeStar();
+  const b = L.latLngBounds(group.idx.map(i => [spots[i].lat, spots[i].lon]));
+  mapRef.fitBounds(b, { padding: [90, 90], maxZoom: mapRef.getMaxZoom() });
+}
+
+function openStar(group, D){
+  closeStar();
+  const n = group.idx.length;
+  const key = group.idx.join(",");
+  const size = mapRef.getSize();
+  const c = mapRef.latLngToContainerPoint(group.latlng);
+
+  let slots = starSlots(c, size, D, Math.min(n, STAR_MAX));
+  let thumbs = n, more = 0, moreSlot = null;
+  if(slots.length < n){
+    /* Trop de spots ou pas assez de place : la dernière place devient « +N » (clic = zoom sur le groupe) */
+    moreSlot = slots.length ? slots.pop() : { x: c.x, y: Math.max(STAR_H, c.y - D / 2 - 50) };
+    thumbs = slots.length;
+    more = n - thumbs;
   }
 
-  function bootVideoSpots(mapInstance) {
-    if (mapRef || !isRealLeafletMap(mapInstance)) return;
-    mapRef = mapInstance;
-    window.vosgesMap = mapInstance;
-    layerGroup = L.layerGroup().addTo(mapRef);
-    loadSpots();
+  const el = document.createElement("div");
+  el.className = "spot-star";
+  L.DomEvent.disableClickPropagation(el);
 
-    mapRef.on('zoomend moveend', () => {
-      updateAdminMeta();
-      renderSpots();
-      hideStarMenu();
-      hidePreviewCard();
-    });
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  const addLine = (s) => {
+    const ln = document.createElementNS(NS, "line");
+    ln.setAttribute("x1", c.x); ln.setAttribute("y1", c.y);
+    ln.setAttribute("x2", s.x); ln.setAttribute("y2", s.y);
+    svg.appendChild(ln);
+  };
+  el.appendChild(svg);
 
-    if (IS_ADMIN) {
-      setupAdminUI();
-      setupAdminGlide();
-      mapRef.on('click', onMapClickAdmin);
+  for(let i = 0; i < thumbs; i++){
+    const spot = spots[group.idx[i]];
+    const s = slots[i];
+    addLine(s);
+    const a = document.createElement(spot.videoId ? "a" : "div");
+    a.className = "spot-star-thumb " + stateFromSpot(spot);
+    a.style.left = (s.x - STAR_W / 2) + "px";
+    a.style.top  = (s.y - STAR_H / 2) + "px";
+    a.style.animationDelay = (i * 15) + "ms";
+    a.title = spot.titre || "";
+    if(spot.videoId){
+      a.href = "https://www.youtube.com/watch?v=" + encodeURIComponent(spot.videoId);
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      const img = document.createElement("img");
+      img.src = "https://img.youtube.com/vi/" + encodeURIComponent(spot.videoId) + "/mqdefault.jpg";
+      img.alt = spot.titre || "";
+      img.loading = "lazy";
+      a.appendChild(img);
     } else {
-      setupPreviewUI();
+      a.textContent = "∅";
     }
+    a.addEventListener("mouseenter", cancelStarClose);
+    a.addEventListener("mouseleave", scheduleStarClose);
+    el.appendChild(a);
   }
 
-  function initWhenMapReady() {
-    const immediate = findLeafletMap();
-    if (immediate) {
-      bootVideoSpots(immediate);
-      return;
-    }
-
-    window.addEventListener('vosges:map-ready', (e) => {
-      if (e.detail && isRealLeafletMap(e.detail.map)) {
-        bootVideoSpots(e.detail.map);
-      }
-    }, { once: true });
-
-    const timer = setInterval(() => {
-      const found = findLeafletMap();
-      if (found) {
-        clearInterval(timer);
-        bootVideoSpots(found);
-      }
-    }, 150);
+  if(more){
+    addLine(moreSlot);
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "spot-star-more";
+    b.style.left = (moreSlot.x - 24) + "px";
+    b.style.top  = (moreSlot.y - 24) + "px";
+    b.textContent = "+" + more;
+    b.title = "Zoomer sur ce groupe";
+    b.addEventListener("click", () => zoomToGroup(group));
+    b.addEventListener("mouseenter", cancelStarClose);
+    b.addEventListener("mouseleave", scheduleStarClose);
+    el.appendChild(b);
   }
 
-  // Chargement initial de VidéoSpots.json
-  async function loadSpots() {
-    try {
-      const res = await fetch(JSON_URL + '?t=' + Date.now());
-      const data = await res.json();
-      spots = Array.isArray(data.spotsvideo) ? data.spotsvideo : [];
-    } catch (e) {
-      console.warn('Impossible de charger VidéoSpots.json, base vide initialisée.', e);
-      spots = [];
-    }
-    renderSpots();
-  }
+  mapRef.getContainer().appendChild(el);
+  star = el;
+  starKey = key;
+  starOpenedAt = Date.now();
+}
 
-  // Agrégation (clustering) selon distance écran en pixels
-  function computeClusters(zoom) {
-    const diameter = getDotDiameter(zoom);
-    const threshold = zoom < 15 ? diameter * 1.15 : 0;
-    const used = new Array(spots.length).fill(false);
-    const clusters = [];
+/* ---------- Marqueurs ---------- */
+function createClusterMarker(group){
+  const n = group.idx.length;
+  const D = bubbleDiameter(n);
+  const key = group.idx.join(",");
+  const icon = L.divIcon({
+    className: "spot-cluster",
+    html: `<div class="spot-bubble" style="width:${D}px;height:${D}px;font-size:${Math.round(12 + D / 8)}px">${n}</div>`,
+    iconSize: [D, D],
+    iconAnchor: [D / 2, D / 2]
+  });
+  const marker = L.marker(group.latlng, { icon, zIndexOffset: 500, keyboard: false });
+  marker.on("mouseover", () => { cancelStarClose(); if(starKey !== key) openStar(group, D); });
+  marker.on("mouseout", scheduleStarClose);
+  marker.on("click", () => {
+    if(starKey === key && Date.now() - starOpenedAt > 400) zoomToGroup(group); // 2e clic / 2e appui
+    else if(starKey !== key) openStar(group, D);                                // 1er appui (tactile)
+  });
+  return marker;
+}
 
-    for (let i = 0; i < spots.length; i++) {
-      if (used[i]) continue;
-      const p1 = mapRef.latLngToContainerPoint([spots[i].lat, spots[i].lon]);
-      const group = [{ index: i, spot: spots[i], pt: p1 }];
-      used[i] = true;
+function createSpotMarker(spot, idx){
+  const marker = L.marker([spot.lat, spot.lon], {
+    icon: spotIcon(stateFromSpot(spot)),
+    draggable: false
+  });
 
-      if (threshold > 0) {
-        for (let j = i + 1; j < spots.length; j++) {
-          if (used[j]) continue;
-          const p2 = mapRef.latLngToContainerPoint([spots[j].lat, spots[j].lon]);
-          const dist = p1.distanceTo(p2);
-          if (dist < threshold) {
-            group.push({ index: j, spot: spots[j], pt: p2 });
-            used[j] = true;
-          }
-        }
-      }
-      clusters.push(group);
-    }
-    return clusters;
-  }
+  // Référence vers le spot pour que carte.js puisse retrouver le marker
+  marker._spotIndex = idx;
 
-  function renderSpots() {
-    if (!mapRef || !layerGroup) return;
-    layerGroup.clearLayers();
-    markersByIndex.clear();
+  if(!adminMode){
+    // ---------- MODE VISITEUR : popup au survol ----------
+    const popup = L.popup({
+      maxWidth: 280,
+      className: "spot-popup-wrapper",
+      closeButton: false,
+      autoClose: false,
+      closeOnClick: false,
+      autoPan: false
+    }).setContent(buildPopup(spot));
 
-    const zoom = mapRef.getZoom();
-    const diameter = getDotDiameter(zoom);
-    const clusters = computeClusters(zoom);
+    let closeTimer = null;
 
-    clusters.forEach((group) => {
-      if (group.length === 1) {
-        const { index, spot } = group[0];
-        const isSel = IS_ADMIN && index === selectedIndex;
-        const icon = L.divIcon({
-          className: `vs-dot ${spot.aVerifier ? 'a-verifier' : ''} ${isSel ? 'admin-selected' : ''}`,
-          iconSize: [diameter, diameter],
-          iconAnchor: [diameter / 2, diameter / 2]
-        });
-
-        const marker = L.marker([spot.lat, spot.lon], {
-          icon,
-          draggable: IS_ADMIN
-        }).addTo(layerGroup);
-
-        if (IS_ADMIN) {
-          markersByIndex.set(index, marker);
-
-          marker.on('mouseover', () => {
-            hoveredIndex = index;
-          });
-          marker.on('mouseout', () => {
-            if (hoveredIndex === index && glidingIndex === -1) {
-              hoveredIndex = -1;
-            }
-          });
-          marker.on('click', (e) => {
-            L.DomEvent.stopPropagation(e);
-            selectSpot(index);
-          });
-          marker.on('drag', (e) => {
-            const ll = e.target.getLatLng();
-            selectSpot(index, false);
-            updateLatLonFields(ll.lat, ll.lng);
-          });
-          marker.on('dragend', async (e) => {
-            const ll = e.target.getLatLng();
-            spots[index].lat = +ll.lat.toFixed(6);
-            spots[index].lon = +ll.lng.toFixed(6);
-            dirty = true;
-            updateLatLonFields(ll.lat, ll.lng);
-            renderSpots();
-          });
-        } else {
-          marker.on('mouseover', () => {
-            hideStarMenu();
-            showPreviewCard(spot, mapRef.latLngToContainerPoint([spot.lat, spot.lon]));
-          });
-        }
-      } else {
-        const avgLat = group.reduce((s, g) => s + g.spot.lat, 0) / group.length;
-        const avgLon = group.reduce((s, g) => s + g.spot.lon, 0) / group.length;
-        const size = diameter + Math.min(20, group.length * 4);
-
-        const icon = L.divIcon({
-          className: 'vs-cluster',
-          html: `${group.length}`,
-          iconSize: [size, size],
-          iconAnchor: [size / 2, size / 2]
-        });
-
-        const marker = L.marker([avgLat, avgLon], { icon }).addTo(layerGroup);
-
-        if (!IS_ADMIN) {
-          marker.on('mouseover', () => {
-            hidePreviewCard();
-            const pt = mapRef.latLngToContainerPoint([avgLat, avgLon]);
-            showStarMenu(group.map(g => g.spot), pt);
-          });
-        } else {
-          marker.on('click', (e) => {
-            L.DomEvent.stopPropagation(e);
-            mapRef.setView([avgLat, avgLon], Math.min(16, zoom + 2));
-          });
-        }
-      }
-    });
-  }
-
-  // ---------- GLIDE ADMIN (survol + touche G) ----------
-  function setupAdminGlide() {
-    mapRef.on('mousemove', (e) => {
-      if (glidingIndex === -1) return;
-      const spot = spots[glidingIndex];
-      if (!spot) return;
-
-      spot.lat = +e.latlng.lat.toFixed(6);
-      spot.lon = +e.latlng.lng.toFixed(6);
-      dirty = true;
-
-      const marker = markersByIndex.get(glidingIndex);
-      if (marker) marker.setLatLng(e.latlng);
-
-      if (selectedIndex === glidingIndex) {
-        updateLatLonFields(spot.lat, spot.lon);
-      }
-    });
-
-    document.addEventListener('keydown', (e) => {
-      if (!IS_ADMIN || e.key.toLowerCase() !== 'g' || e.repeat) return;
-      if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
-      if (hoveredIndex === -1 || !spots[hoveredIndex]) return;
-
-      glidingIndex = hoveredIndex;
-      const spot = spots[glidingIndex];
-      spot.aVerifier = 0;
-      dirty = true;
-
-      if (selectedIndex === glidingIndex && inpVerify) {
-        inpVerify.checked = false;
-      }
-
-      const el = markersByIndex.get(glidingIndex)?.getElement();
-      if (el) el.classList.remove('a-verifier');
-
-      mapRef.dragging.disable();
-      mapRef.getContainer().style.cursor = 'grabbing';
-      if (lblStatus) {
-        lblStatus.textContent = `Glide actif (à vérifier = 0) : ${spot.titre}`;
-      }
-    });
-
-    document.addEventListener('keyup', (e) => {
-      if (!IS_ADMIN || e.key.toLowerCase() !== 'g' || glidingIndex === -1) return;
-      glidingIndex = -1;
-      mapRef.dragging.enable();
-      mapRef.getContainer().style.cursor = '';
-    });
-  }
-
-  // ---------- MODE LECTURE (miniatures & étoile) ----------
-  let previewEl = null;
-  let starEls = [];
-  let starTooltip = null;
-
-  function setupPreviewUI() {
-    previewEl = document.createElement('div');
-    previewEl.id = 'vs-preview-card';
-    previewEl.innerHTML = `
-      <img src="" alt="">
-      <div class="vs-card-body">
-        <div class="vs-card-title"></div>
-        <a href="#" target="_blank" rel="noopener">Ouvrir dans YouTube ↗</a>
-      </div>`;
-    document.body.appendChild(previewEl);
-
-    previewEl.addEventListener('mouseleave', hidePreviewCard);
-
-    starTooltip = document.createElement('div');
-    starTooltip.id = 'vs-star-tooltip';
-    document.body.appendChild(starTooltip);
-
-    mapRef.on('click', () => {
-      hidePreviewCard();
-      hideStarMenu();
-    });
-  }
-
-  function showPreviewCard(spot, pt) {
-    if (!previewEl) return;
-    const rect = mapRef.getContainer().getBoundingClientRect();
-    const img = previewEl.querySelector('img');
-    const title = previewEl.querySelector('.vs-card-title');
-    const link = previewEl.querySelector('a');
-    const vid = extractYouTubeId(spot.videoId);
-
-    img.src = vid ? `https://img.youtube.com/vi/${vid}/hqdefault.jpg` : '';
-    title.textContent = spot.titre || 'Sans titre';
-    link.href = vid ? `https://www.youtube.com/watch?v=${vid}` : '#';
-
-    previewEl.style.display = 'block';
-    const cardW = 220;
-    const cardH = previewEl.offsetHeight || 190;
-
-    let left = rect.left + pt.x - cardW / 2;
-    let top = rect.top + pt.y - cardH - 18;
-
-    left = Math.max(8, Math.min(window.innerWidth - cardW - 8, left));
-    if (top < 8) top = rect.top + pt.y + 18;
-    top = Math.max(8, Math.min(window.innerHeight - cardH - 8, top));
-
-    previewEl.style.left = `${left}px`;
-    previewEl.style.top = `${top}px`;
-  }
-
-  function hidePreviewCard() {
-    if (previewEl) previewEl.style.display = 'none';
-  }
-
-  function showStarMenu(spotList, pt) {
-    hideStarMenu();
-    const rect = mapRef.getContainer().getBoundingClientRect();
-    const cx = rect.left + pt.x;
-    const cy = rect.top + pt.y;
-    const radius = Math.max(58, Math.min(95, spotList.length * 14));
-    const itemSize = 56;
-
-    spotList.forEach((spot, i) => {
-      const angle = (2 * Math.PI * i) / spotList.length - Math.PI / 2;
-      let x = cx + Math.cos(angle) * radius - itemSize / 2;
-      let y = cy + Math.sin(angle) * radius - itemSize / 2;
-
-      x = Math.max(6, Math.min(window.innerWidth - itemSize - 6, x));
-      y = Math.max(6, Math.min(window.innerHeight - itemSize - 6, y));
-
-      const vid = extractYouTubeId(spot.videoId);
-      const el = document.createElement('a');
-      el.className = 'vs-star-item';
-      el.href = vid ? `https://www.youtube.com/watch?v=${vid}` : '#';
-      el.target = '_blank';
-      el.rel = 'noopener';
-      el.style.left = `${x}px`;
-      el.style.top = `${y}px`;
-      el.innerHTML = `<img src="https://img.youtube.com/vi/${vid}/default.jpg" alt="">`;
-
-      el.addEventListener('mouseenter', () => {
-        starTooltip.textContent = spot.titre || 'Sans titre';
-        starTooltip.style.display = 'block';
-        const tx = Math.max(8, Math.min(window.innerWidth - 200, x));
-        const ty = y - 28 < 8 ? y + itemSize + 6 : y - 28;
-        starTooltip.style.left = `${tx}px`;
-        starTooltip.style.top = `${ty}px`;
-      });
-      el.addEventListener('mouseleave', () => {
-        starTooltip.style.display = 'none';
-      });
-
-      document.body.appendChild(el);
-      starEls.push(el);
-    });
-  }
-
-  function hideStarMenu() {
-    starEls.forEach(el => el.remove());
-    starEls = [];
-    if (starTooltip) starTooltip.style.display = 'none';
-  }
-
-  // ---------- MODE ADMIN (?admin=1) ----------
-  let panel, inpTitle, inpId, inpLat, inpLon, inpVerify, lblZoom, lblDiam, lblStatus;
-
-  function setupAdminUI() {
-    panel = document.createElement('div');
-    panel.id = 'vs-admin-panel';
-    panel.innerHTML = `
-      <div id="vs-admin-header">
-        <span>Nouvelle vidéo (Admin)</span>
-        <button id="vs-close-btn" style="background:none;border:none;color:#fff;font-size:16px;cursor:pointer;">✕</button>
-      </div>
-      <div id="vs-admin-body">
-        <p class="vs-hint">Cliquez sur la carte pour placer un point rouge déplaçable, ou glissez un point existant (survol + G pour Glide).</p>
-        <label>Titre
-          <input type="text" id="vs-title" value="Nouvelle vidéo">
-        </label>
-        <label>ID ou lien YouTube
-          <input type="text" id="vs-vid" placeholder="ex: o-UAPbMHH44 ou https://youtu.be/...">
-        </label>
-        <div class="vs-row">
-          <label>Latitude
-            <input type="number" step="0.000001" id="vs-lat">
-          </label>
-          <label>Longitude
-            <input type="number" step="0.000001" id="vs-lon">
-          </label>
-        </div>
-        <label class="vs-check">
-          <input type="checkbox" id="vs-verify"> À vérifier
-        </label>
-        <div class="vs-meta">
-          <span id="vs-zoom-info">Tuile / Zoom : -</span>
-          <span id="vs-diam-info">Ø : - px</span>
-        </div>
-        <div id="vs-save-status" class="vs-hint">Prêt</div>
-        <div class="vs-actions">
-          <button class="vs-btn vs-btn-primary" id="vs-save-btn">Enregistrer</button>
-          <button class="vs-btn vs-btn-danger" id="vs-del-btn">Supprimer</button>
-          <button class="vs-btn vs-btn-sec" id="vs-export-btn">Export JSON</button>
-        </div>
-      </div>`;
-    document.body.appendChild(panel);
-
-    inpTitle = panel.querySelector('#vs-title');
-    inpId = panel.querySelector('#vs-vid');
-    inpLat = panel.querySelector('#vs-lat');
-    inpLon = panel.querySelector('#vs-lon');
-    inpVerify = panel.querySelector('#vs-verify');
-    lblZoom = panel.querySelector('#vs-zoom-info');
-    lblDiam = panel.querySelector('#vs-diam-info');
-    lblStatus = panel.querySelector('#vs-save-status');
-
-    inpId.addEventListener('change', () => {
-      inpId.value = extractYouTubeId(inpId.value);
-    });
-
-    makeDraggable(panel, panel.querySelector('#vs-admin-header'));
-    updateAdminMeta();
-
-    panel.querySelector('#vs-save-btn').addEventListener('click', saveCurrentSpot);
-    panel.querySelector('#vs-del-btn').addEventListener('click', deleteCurrentSpot);
-    panel.querySelector('#vs-export-btn').addEventListener('click', downloadJSON);
-    panel.querySelector('#vs-close-btn').addEventListener('click', closeAdmin);
-  }
-
-  function updateAdminMeta() {
-    if (!IS_ADMIN || !mapRef || !lblZoom) return;
-    const z = mapRef.getZoom();
-    lblZoom.textContent = `Tuile / Zoom : ${z}`;
-    lblDiam.textContent = `Ø : ${getDotDiameter(z)} px`;
-  }
-
-  function updateLatLonFields(lat, lon) {
-    if (!inpLat) return;
-    inpLat.value = lat.toFixed(6);
-    inpLon.value = lon.toFixed(6);
-  }
-
-  function onMapClickAdmin(e) {
-    const { lat, lng } = e.latlng;
-    selectedIndex = -1;
-    inpTitle.value = 'Nouvelle vidéo';
-    inpId.value = '';
-    inpVerify.checked = false;
-    updateLatLonFields(lat, lng);
-
-    if (tempMarker) mapRef.removeLayer(tempMarker);
-    const d = getDotDiameter(mapRef.getZoom());
-    tempMarker = L.marker([lat, lng], {
-      draggable: true,
-      icon: L.divIcon({
-        className: 'vs-dot admin-selected',
-        iconSize: [d, d],
-        iconAnchor: [d / 2, d / 2]
-      })
-    }).addTo(mapRef);
-
-    tempMarker.on('drag', (ev) => {
-      const ll = ev.target.getLatLng();
-      updateLatLonFields(ll.lat, ll.lng);
-    });
-    tempMarker.on('dragend', (ev) => {
-      const ll = ev.target.getLatLng();
-      updateLatLonFields(ll.lat, ll.lng);
-    });
-    renderSpots();
-  }
-
-  function selectSpot(idx, fillFields = true) {
-    if (tempMarker) {
-      mapRef.removeLayer(tempMarker);
-      tempMarker = null;
-    }
-    selectedIndex = idx;
-    const s = spots[idx];
-    if (fillFields && s) {
-      inpTitle.value = s.titre || '';
-      inpId.value = extractYouTubeId(s.videoId || '');
-      inpVerify.checked = !!s.aVerifier;
-      updateLatLonFields(s.lat, s.lon);
-    }
-    renderSpots();
-  }
-
-  async function saveCurrentSpot() {
-    const lat = parseFloat(inpLat.value);
-    const lon = parseFloat(inpLon.value);
-    if (isNaN(lat) || isNaN(lon)) {
-      alert('Veuillez d’abord cliquer sur la carte pour définir Lat/Long.');
-      return;
-    }
-    const cleanId = extractYouTubeId(inpId.value);
-    inpId.value = cleanId;
-
-    const obj = {
-      titre: inpTitle.value.trim() || 'Nouvelle vidéo',
-      lat: +lat.toFixed(6),
-      lon: +lon.toFixed(6),
-      videoId: cleanId,
-      aVerifier: inpVerify.checked ? 1 : 0
+    const openPopup = () => {
+      clearTimeout(closeTimer);
+      marker.bindPopup(popup).openPopup();
     };
 
-    if (selectedIndex >= 0) {
-      spots[selectedIndex] = obj;
-    } else {
-      spots.push(obj);
-      selectedIndex = spots.length - 1;
-      if (tempMarker) {
-        mapRef.removeLayer(tempMarker);
-        tempMarker = null;
-      }
-    }
-    dirty = true;
-    renderSpots();
-    await saveSpotsToDisk();
-  }
+    const scheduleClose = () => {
+      clearTimeout(closeTimer);
+      closeTimer = setTimeout(() => marker.closePopup(), 250);
+    };
 
-  async function deleteCurrentSpot() {
-    if (selectedIndex >= 0) {
-      spots.splice(selectedIndex, 1);
-      selectedIndex = -1;
-      dirty = true;
-      renderSpots();
-      await saveSpotsToDisk();
-    } else if (tempMarker) {
-      mapRef.removeLayer(tempMarker);
-      tempMarker = null;
-    }
-  }
+    marker.on("mouseover", openPopup);
+    marker.on("mouseout", scheduleClose);
 
-  async function saveSpotsToDisk() {
-    const payload = JSON.stringify({ spotsvideo: spots }, null, 2) + '\n';
-
-    try {
-      const res = await fetch(SAVE_ENDPOINT, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: payload
-      });
-      if (res.ok) {
-        dirty = false;
-        if (lblStatus) lblStatus.textContent = 'Enregistré dans VidéoSpots.json';
-        return true;
-      }
-    } catch (_) {}
-
-    if ('showSaveFilePicker' in window) {
-      try {
-        if (!fileHandle) {
-          fileHandle = await window.showSaveFilePicker({
-            suggestedName: 'VidéoSpots.json',
-            types: [{ description: 'JSON', accept: { 'application/json': ['.json'] } }]
-          });
-        }
-        const writable = await fileHandle.createWritable();
-        await writable.write(payload);
-        await writable.close();
-        dirty = false;
-        if (lblStatus) lblStatus.textContent = 'Enregistré via File System Access';
-        return true;
-      } catch (err) {
-        if (err && err.name === 'AbortError') return false;
-      }
-    }
-
-    downloadJSON();
-    return true;
-  }
-
-  function downloadJSON() {
-    const blob = new Blob([JSON.stringify({ spotsvideo: spots }, null, 2)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = 'VidéoSpots.json';
-    a.click();
-    dirty = false;
-    if (lblStatus) lblStatus.textContent = 'Téléchargé (repli)';
-  }
-
-  async function closeAdmin() {
-    if (dirty && confirm('Des modifications ne sont pas enregistrées. Voulez-vous enregistrer VidéoSpots.json avant de fermer ?')) {
-      await saveSpotsToDisk();
-    }
-    window.location.search = '';
-  }
-
-  function makeDraggable(el, handle) {
-    let offX = 0, offY = 0, dragging = false;
-    handle.addEventListener('mousedown', (e) => {
-      if (e.target.tagName === 'BUTTON') return;
-      dragging = true;
-      offX = e.clientX - el.offsetLeft;
-      offY = e.clientY - el.offsetTop;
+    popup.on("add", () => {
+      const el = popup.getElement();
+      if(!el) return;
+      el.addEventListener("mouseenter", () => clearTimeout(closeTimer));
+      el.addEventListener("mouseleave", scheduleClose);
     });
-    window.addEventListener('mousemove', (e) => {
-      if (!dragging) return;
-      el.style.left = `${Math.max(0, Math.min(window.innerWidth - el.offsetWidth, e.clientX - offX))}px`;
-      el.style.top = `${Math.max(0, Math.min(window.innerHeight - el.offsetHeight, e.clientY - offY))}px`;
-      el.style.right = 'auto';
+
+  } else {
+    // ---------- MODE ADMIN : pas de popup ----------
+    // La sélection est gérée par carte.js via attachAdminEvents()
+    marker.unbindPopup();
+  }
+  return marker;
+}
+
+/* ---------- Rendu des marqueurs ---------- */
+function render(){
+  if(!mapRef) return;
+
+  closeStar();
+  if(layerGroup) mapRef.removeLayer(layerGroup);
+  layerGroup = L.layerGroup();
+
+  if(adminMode){
+    /* Admin : tous les spots restent individuels (sélection / édition) */
+    spots.forEach((spot, idx) => layerGroup.addLayer(createSpotMarker(spot, idx)));
+  } else {
+    computeGroups().forEach(g => {
+      if(g.idx.length === 1) layerGroup.addLayer(createSpotMarker(spots[g.idx[0]], g.idx[0]));
+      else layerGroup.addLayer(createClusterMarker(g));
     });
-    window.addEventListener('mouseup', () => { dragging = false; });
   }
 
-  initWhenMapReady();
+  layerGroup.addTo(mapRef);
+  return layerGroup;
+}
+
+/* Écoute du zoom (une seule fois par carte) */
+function bindMap(map){
+  if(boundMap === map) return;
+  boundMap = map;
+  map.on("zoomend", () => { if(layerGroup && !adminMode) render(); });
+  map.on("zoomstart movestart click", closeStar);
+}
+
+/* ---------- API publique ---------- */
+window.VideoSpots = {
+  async show(map){
+    mapRef = map;
+    bindMap(map);
+    if(!spots.length) await loadJSON();
+    return render();
+  },
+  hide(){
+    closeStar();
+    if(layerGroup && mapRef){
+      mapRef.removeLayer(layerGroup);
+      layerGroup = null;
+    }
+  },
+  enableAdmin(){
+    adminMode = true;
+    if(layerGroup) render();
+  },
+  disableAdmin(){
+    adminMode = false;
+    if(layerGroup) render();
+  },
+  addSpot(spot){ spots.push({ ...spot, _dirty: true }); },
+  removeSpot(index){
+    if(index >= 0 && index < spots.length) spots.splice(index, 1);
+  },
+  getLayerGroup(){ return layerGroup; },
+  getSpots(){ return spots; },
+
+  /* ✅ Nouveau : changer l'icône d'un marqueur (utilisé par carte.js) */
+  setMarkerState(marker, state){
+    if(!marker) return;
+    marker.setIcon(spotIcon(state));
+  },
+
+  exportJSON(){
+    return {
+      spotsvideo: spots.map(s => {
+        const { _dirty, ...clean } = s;
+        return clean;
+      })
+    };
+  }
+};
+
+loadJSON().catch(err => console.warn("[videoSpots]", err));
 
 })();
