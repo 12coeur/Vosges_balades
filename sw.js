@@ -1,4 +1,4 @@
-const CACHE="vosges-pwa-v1";
+const CACHE="vosges-pwa-v3";
 const FILES=["./","./index.html","./manifest.json","./css/leaflet.css","./css/app.css","./js/leaflet.js","./js/sql-wasm.js","./js/sql-wasm.wasm","./js/carte.js"];
 self.addEventListener("install",e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(FILES)).then(()=>self.skipWaiting())));
 self.addEventListener("activate",e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
