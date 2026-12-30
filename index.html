@@ -14,8 +14,13 @@
 
 <header id="topbar">
   <button id="btnMenu" class="icon-btn" aria-label="Menu">☰</button>
-  <strong>Carte des Vosges</strong>
-  <span id="status">Chargement…</span>
+  <strong>___________________Carte des Vosges (Vidéos 12coeur)___________________Jean Luc HUMEZ</strong>
+ <a href="https://www.youtube.com/@jlhumez" id="headerLogoLink"
+   title="Visiter le site 12coeur" target="_blank" rel="noopener">
+  <img id="headerLogo" src="images/12coeurV2.gif" alt="Logo 12coeur">
+</a>
+  
+ <span id="status">Chargement…</span>
 </header>
 
 <main id="map"></main>
@@ -66,37 +71,33 @@
     </div>
 
     <div class="field">
-      <label>Latitude</label>
+      <label>Latitude — molette : glisser, ou tenir appuyé pour continuer ; relâcher arrête</label>
       <div class="coord-row">
-        <button type="button" class="arrow" data-target="inputLat" data-dir="-1" aria-label="Diminuer latitude">▼</button>
         <input type="number" id="inputLat" step="0.0001" inputmode="decimal">
-        <button type="button" class="arrow" data-target="inputLat" data-dir="1" aria-label="Augmenter latitude">▲</button>
+        <div class="molette" id="moletteLat" title="Molette latitude : glisser verticalement, tenir appuyé pour continuer"></div>
       </div>
     </div>
 
     <div class="field">
-      <label>Longitude</label>
+      <label>Longitude — molette : glisser, ou tenir appuyé pour continuer ; relâcher arrête</label>
       <div class="coord-row">
-        <button type="button" class="arrow" data-target="inputLon" data-dir="-1" aria-label="Diminuer longitude">▼</button>
         <input type="number" id="inputLon" step="0.0001" inputmode="decimal">
-        <button type="button" class="arrow" data-target="inputLon" data-dir="1" aria-label="Augmenter longitude">▲</button>
+        <div class="molette" id="moletteLon" title="Molette longitude : glisser horizontalement, tenir appuyé pour continuer"></div>
       </div>
     </div>
 
     <div class="field">
-      <label for="sliderX">Curseur X (Longitude)</label>
-      <input type="range" id="sliderX" min="0" max="1000" value="500">
-    </div>
-
-    <div class="field">
-      <label for="sliderY">Curseur Y (Latitude)</label>
-      <input type="range" id="sliderY" min="0" max="1000" value="500">
-    </div>
-
-    <div class="field">
-      <button type="button" id="btnToggleVerif" class="toggle-btn" aria-pressed="true">
-        ⚠️ À vérifier
-      </button>
+      <label>État du spot (aVerifier)</label>
+      <div class="verif-choices" id="verifChoices">
+        <label class="verif-choice verif-1"><input type="radio" name="aVerifier" value="1"> 1 Orange<br>à vérifier</label>
+        <label class="verif-choice verif-2"><input type="radio" name="aVerifier" value="2"> 2 Jaune<br>non positionné</label>
+        <label class="verif-choice verif-3"><input type="radio" name="aVerifier" value="3"> 3 Cyan<br>marche, vélo, drone</label>
+        <label class="verif-choice verif-5"><input type="radio" name="aVerifier" value="5"> 5 Rouge<br>APK</label>
+        <label class="verif-choice verif-6"><input type="radio" name="aVerifier" value="6"> 6 Violet<br>PWA</label>
+        <label class="verif-choice verif-7"><input type="radio" name="aVerifier" value="7"> 7 Blanc<br>snow</label>
+        <label class="verif-choice verif-8"><input type="radio" name="aVerifier" value="8"> 8 Bleu<br>parapente</label>
+        <label class="verif-choice verif-4"><input type="radio" name="aVerifier" value="4"> 4 Vert<br>bonus</label>
+      </div>
     </div>
 
     <div class="actions">
@@ -110,6 +111,7 @@
 
   <div class="actions">
     <button id="btnSaveAll" class="primary">💾 Enregistrer</button>
+    <button id="btnRefreshServer" type="button">↻ Mettre à jour (cache vidé)</button>
   </div>
   <div class="status-line" id="adminStatus"></div>
 </div>
@@ -123,6 +125,7 @@
   <button id="btnCompass" class="icon-btn" aria-label="Recentrer">🧭</button>
 </div>
 
+<div id="bonusBand" aria-hidden="true"><span>Bonus</span></div>
 <!-- Scripts locaux -->
 <script src="./js/leaflet.js"></script>
 <script src="./js/videoSpots.js"></script>
