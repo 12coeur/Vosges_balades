@@ -11,7 +11,7 @@ const INITIAL_BOUNDS = L.latLngBounds(
 
 /* Cadre du bouton de recentrage (boussole) : d'Épinal à Bâle, avec une marge */
 const RECENTER_BOUNDS = L.latLngBounds(
-  [47.45, 6.30],   // sud-ouest, sous Bâle / à l'ouest d'Épinal
+  [47.22, 6.30],   // sud-ouest, sous la ligne bonus 47,3 / à l'ouest d'Épinal
   [48.28, 7.75]    // nord-est, au-dessus d'Épinal / à l'est de Bâle
 );
 
@@ -189,7 +189,10 @@ searchForm.addEventListener("submit", async (e) => {
         if(searchMarker) searchMarker.remove();
         const popup = document.createElement("div");
         popup.textContent = lieu.display_name;
-        searchMarker = L.marker([lat, lon]).addTo(map).bindPopup(popup).openPopup();
+        searchMarker = L.marker([lat, lon], { icon: L.icon({
+          iconUrl: "icons/cigogne-video-balades-152x152.png",
+          iconSize: [44, 44], iconAnchor: [22, 42], popupAnchor: [0, -40]
+        }) }).addTo(map).bindPopup(popup).openPopup();
         map.flyTo([lat, lon], Math.max(map.getZoom(), 14));
         hideSearchResults();
         sidePanel.classList.add("hidden"); /* refermer le volet pour voir le lieu */
@@ -217,28 +220,50 @@ btnMenu.addEventListener("click", () => {
   if(!sidePanel.classList.contains("hidden")) searchInput.focus();
 });
 
-/* ---------- Petit Poucet : enregistrement du parcours ---------- */
-const btnPoucet = document.createElement("button");
-btnPoucet.id = "btnPoucet";
-btnPoucet.className = "menu-btn";
-btnPoucet.type = "button";
-btnPoucet.textContent = "👣 Petit Poucet ";
-btnPoucet.title = "Petit Poucet : enregistrer mon parcours";
-btnPoucet.setAttribute("aria-label", "Petit Poucet : enregistrer mon parcours");
-/* En haut du volet menu, avant la recherche */
-const panelBodyTop = document.querySelector("#sidePanel .panel-body");
-if(panelBodyTop) panelBodyTop.insertBefore(btnPoucet, searchForm);
+/* ---------- Petit Poucet : case en haut à gauche ---------- */
+const poucetBox = document.createElement("div");
+poucetBox.id = "poucetBox";
+poucetBox.className = "leaflet-bar";
+poucetBox.innerHTML =
+  '<button type="button" id="btnPoucet" title="Petit Poucet : options de randonnée" ' +
+  'aria-label="Petit Poucet : options de randonnée" aria-expanded="false">' +
+  '<img id="poucetMainImg" src="images/Enmouvement.gif" alt="Petit Poucet"></button>' +
+  '<div id="poucetPanel" hidden>' +
+  '  <button type="button" id="btnPoucetRecord"><img src="images/AvanceEnregistre.gif" alt=""><span>Enregistrer</span></button>' +
+  '  <button type="button" id="btnPoucetPause"><img id="poucetPauseImg" src="images/Enregistre.gif" alt=""><span>Pause</span></button>' +
+  '  <button type="button" id="btnExportGPX"><img src="images/exportGPX.gif" alt=""><span>Export GPX</span></button>' +
+  '  <button type="button" id="btnClearPoucet"><img src="images/Poubelle.gif" alt=""><span>Effacer</span></button>' +
+  '</div>';
+L.DomEvent.disableClickPropagation(poucetBox);
+L.DomEvent.disableScrollPropagation(poucetBox);
+const PoucetControl = L.Control.extend({
+  options: { position: "topleft" },
+  onAdd(){ return poucetBox; }
+});
+map.addControl(new PoucetControl());
 
-const panelBodyPoucet = document.querySelector("#sidePanel .panel-body");
-const btnExportGPX = document.createElement("button");
-btnExportGPX.className = "menu-btn";
-btnExportGPX.type = "button";
-btnExportGPX.textContent = "⬇️ 👣 GPX";
-const btnClearPoucet = document.createElement("button");
-btnClearPoucet.className = "menu-btn";
-btnClearPoucet.type = "button";
-btnClearPoucet.textContent = "❌ Effacer👣";
-if(panelBodyPoucet) panelBodyPoucet.append(btnExportGPX, btnClearPoucet);
+const btnPoucet       = poucetBox.querySelector("#btnPoucet");
+const poucetPanel     = poucetBox.querySelector("#poucetPanel");
+const poucetMainImg   = poucetBox.querySelector("#poucetMainImg");
+const btnPoucetRecord = poucetBox.querySelector("#btnPoucetRecord");
+const btnPoucetPause  = poucetBox.querySelector("#btnPoucetPause");
+const poucetPauseImg  = poucetBox.querySelector("#poucetPauseImg");
+const btnExportGPX    = poucetBox.querySelector("#btnExportGPX");
+const btnClearPoucet  = poucetBox.querySelector("#btnClearPoucet");
+
+function poucetCollapse(){
+  poucetPanel.hidden = true;
+  btnPoucet.setAttribute("aria-expanded", "false");
+}
+btnPoucet.onclick = () => {
+  const open = poucetPanel.hidden;
+  poucetPanel.hidden = !open;
+  btnPoucet.setAttribute("aria-expanded", String(open));
+};
+/* Se replie après un choix parmi les 4, ou au clic / doigt dans la carte */
+poucetPanel.querySelectorAll("button").forEach(b =>
+  b.addEventListener("click", poucetCollapse));
+map.on("click", poucetCollapse);
 
 let poucetPoints = [];        // [lat, lon, altitude, heure]
 let poucetLine = null;
@@ -246,6 +271,27 @@ let poucetMarker = null;
 let poucetWatch = null;
 let poucetDistance = 0;
 let wakeLock = null;
+/* États : "neutre" | "enregistrement" | "pause-assis" (GPS continue) | "pause-arret" (guette un déplacement > 20 m) */
+let poucetState = "neutre";
+let poucetPausePoint = null;
+
+function poucetSetState(state){
+  poucetState = state;
+  const img = {
+    "neutre": "images/Enmouvement.gif",
+    "enregistrement": "images/AvanceEnregistre.gif",
+    "pause-assis": "images/Enregistre.gif",
+    "pause-arret": "images/Enmouvement.gif"
+  }[state];
+  poucetMainImg.src = img;
+  poucetPauseImg.src = (state === "pause-arret") ? "images/Pause.gif" : "images/Enregistre.gif";
+  btnPoucet.title = {
+    "neutre": "Petit Poucet : options de randonnée",
+    "enregistrement": "Petit Poucet : enregistrement en cours",
+    "pause-assis": "Petit Poucet : pause, enregistrement maintenu",
+    "pause-arret": "Petit Poucet : pause avec arrêt, reprise si déplacement > 20 m"
+  }[state];
+}
 
 function poucetStatus(prefix){
   const km = (poucetDistance / 1000).toFixed(2).replace(".", ",");
@@ -255,13 +301,13 @@ function poucetDraw(){
   const latlngs = poucetPoints.map(p => [p[0], p[1]]);
   if(poucetLine) poucetLine.setLatLngs(latlngs);
   else if(latlngs.length) poucetLine = L.polyline(latlngs, {
-    color: "#e67e22", weight: 4, opacity: 0.95
+    color: "#e11d1d", weight: 5, opacity: 1, dashArray: "1 9", lineCap: "round"
   }).addTo(map);
   if(latlngs.length){
     const last = latlngs[latlngs.length - 1];
     if(poucetMarker) poucetMarker.setLatLng(last);
     else poucetMarker = L.circleMarker(last, {
-      radius: 6, color: "#fff", weight: 2, fillColor: "#e67e22", fillOpacity: 1
+      radius: 6, color: "#fff", weight: 2, fillColor: "#e11d1d", fillOpacity: 1
     }).addTo(map);
   }
 }
@@ -269,59 +315,102 @@ function poucetSave(){
   try { localStorage.setItem("petitPoucet", JSON.stringify(poucetPoints)); } catch(e){}
 }
 async function poucetWakeLock(){
-  /* Empêche la mise en veille de l'écran pendant l'enregistrement, si le navigateur le permet */
   try {
     if("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen");
   } catch(e){ /* refusé ou non supporté : l'enregistrement continue quand même */ }
 }
-function poucetStop(){
+function poucetStopWatch(){
   if(poucetWatch !== null) navigator.geolocation.clearWatch(poucetWatch);
   poucetWatch = null;
   if(wakeLock){ wakeLock.release().catch(() => {}); wakeLock = null; }
-  btnPoucet.classList.remove("poucet-active");
-  btnPoucet.textContent = poucetPoints.length
-    ? "👣 Petit Poucet : reprendre l'enregistrement"
-    : "👣 Petit Poucet : enregistrer mon parcours";
-  btnPoucet.title = "Petit Poucet : enregistrer mon parcours";
+}
+function poucetStop(){
+  poucetStopWatch();
+  poucetPausePoint = null;
+  poucetSetState("neutre");
   poucetStatus("Petit Poucet arrêté");
+}
+function poucetOnPosition(pos){
+  const lat = pos.coords.latitude, lon = pos.coords.longitude;
+  if(poucetState === "pause-arret"){
+    /* Enregistrement arrêté, mais on guette : reprise automatique si
+       déplacement logique retrouvé (> 20 m depuis le point de pause) */
+    if(poucetPausePoint &&
+       L.latLng(poucetPausePoint[0], poucetPausePoint[1]).distanceTo([lat, lon]) > 20){
+      poucetPausePoint = null;
+      poucetSetState("enregistrement");
+      poucetStatus("Petit Poucet : reprise automatique");
+    } else {
+      return;
+    }
+  }
+  if(poucetPoints.length && pos.coords.accuracy > 100) return;
+  if(poucetPoints.length){
+    const last = poucetPoints[poucetPoints.length - 1];
+    const d = L.latLng(last[0], last[1]).distanceTo([lat, lon]);
+    if(d < 5) return;
+    poucetDistance += d;
+  }
+  poucetPoints.push([lat, lon, pos.coords.altitude, Date.now()]);
+  poucetDraw();
+  poucetSave();
+  poucetStatus(poucetState === "pause-assis"
+    ? "Petit Poucet en pause (enregistrement maintenu)"
+    : "Petit Poucet en cours");
+  if(!map.getBounds().pad(-0.2).contains([lat, lon])) map.panTo([lat, lon]);
 }
 function poucetStart(){
   if(!navigator.geolocation){
     setStatus("Géolocalisation non disponible sur cet appareil.");
     return;
   }
-  btnPoucet.classList.add("poucet-active");
-  btnPoucet.textContent = "👣 Petit Poucet : arrêter l'enregistrement";
-  btnPoucet.title = "Petit Poucet : arrêter l'enregistrement";
+  poucetSetState("enregistrement");
   poucetStatus("Petit Poucet en cours");
   poucetWakeLock();
-  poucetWatch = navigator.geolocation.watchPosition(
-    (pos) => {
-      const lat = pos.coords.latitude, lon = pos.coords.longitude;
-      if(poucetPoints.length && pos.coords.accuracy > 100) return;
-      if(poucetPoints.length){
-        const last = poucetPoints[poucetPoints.length - 1];
-        const d = L.latLng(last[0], last[1]).distanceTo([lat, lon]);
-        if(d < 5) return;
-        poucetDistance += d;
-      }
-      poucetPoints.push([lat, lon, pos.coords.altitude, Date.now()]);
-      poucetDraw();
-      poucetSave();
-      poucetStatus("Petit Poucet en cours");
-      if(!map.getBounds().pad(-0.2).contains([lat, lon])) map.panTo([lat, lon]);
-    },
-    (err) => setStatus("Petit Poucet : position introuvable (" + err.message + ")"),
-    { enableHighAccuracy: true, timeout: 20000, maximumAge: 5000 }
-  );
+  if(poucetWatch === null){
+    poucetWatch = navigator.geolocation.watchPosition(
+      poucetOnPosition,
+      (err) => setStatus("Petit Poucet : position introuvable (" + err.message + ")"),
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 5000 }
+    );
+  }
 }
-btnPoucet.onclick = () => {
-  if(poucetWatch !== null) poucetStop();
-  else poucetStart();
+btnPoucetRecord.onclick = () => {
+  if(poucetState === "enregistrement"){ poucetStop(); return; }
+  poucetPausePoint = null;
+  poucetStart();
 };
+btnPoucetPause.onclick = () => {
+  if(poucetState === "enregistrement"){
+    /* 1er appui : pause sans arrêt d'enregistrement (assis, il enregistre) */
+    poucetSetState("pause-assis");
+    poucetStatus("Petit Poucet en pause (enregistrement maintenu)");
+  } else if(poucetState === "pause-assis"){
+    /* 2e appui : pause avec arrêt (GPS sans satellites), guet du déplacement */
+    const last = poucetPoints[poucetPoints.length - 1];
+    poucetPausePoint = last ? [last[0], last[1]] : null;
+    poucetSetState("pause-arret");
+    setStatus("Petit Poucet : pause avec arrêt. Reprise automatique si déplacement > 20 m.");
+  } else if(poucetState === "pause-arret"){
+    poucetPausePoint = null;
+    poucetStart();
+  } else {
+    setStatus("Petit Poucet : démarrez d'abord l'enregistrement.");
+  }
+};
+/* Écran éteint / page masquée : on n'arrête RIEN. Le watchPosition reste
+   actif et les points continuent d'être sauvegardés dès qu'Android les
+   livre ; au retour, on rattrape la position et on réarme le wake lock
+   (qui empêche l'extinction automatique pendant l'enregistrement). */
 document.addEventListener("visibilitychange", () => {
-  /* Au retour sur la page, redemander le maintien de l'écran allumé */
-  if(document.visibilityState === "visible" && poucetWatch !== null) poucetWakeLock();
+  if(poucetWatch === null) return;
+  if(document.visibilityState === "hidden"){
+    poucetSave();
+  } else {
+    poucetWakeLock();
+    navigator.geolocation.getCurrentPosition(poucetOnPosition, () => {},
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+  }
 });
 
 btnExportGPX.onclick = () => {
@@ -350,19 +439,20 @@ btnExportGPX.onclick = () => {
   a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  poucetStop();               /* retour au neutre après l'export */
   poucetStatus("Petit Poucet exporté (" + name + ")");
 };
 
 btnClearPoucet.onclick = () => {
-  if(poucetWatch !== null) poucetStop();
-  if(!poucetPoints.length) return;
+  if(!poucetPoints.length){ poucetStop(); return; }
   if(!confirm("Effacer le parcours Petit Poucet (" + poucetPoints.length + " points) ?")) return;
+  poucetStopWatch();
   poucetPoints = [];
   poucetDistance = 0;
   if(poucetLine){ poucetLine.remove(); poucetLine = null; }
   if(poucetMarker){ poucetMarker.remove(); poucetMarker = null; }
   try { localStorage.removeItem("petitPoucet"); } catch(e){}
-  btnPoucet.textContent = "👣 Petit Poucet : enregistrer mon parcours";
+  poucetSetState("neutre");
   setStatus("Petit Poucet effacé.");
 };
 
@@ -376,10 +466,9 @@ try {
                            .distanceTo([poucetPoints[i][0], poucetPoints[i][1]]);
     }
     poucetDraw();
-    btnPoucet.textContent = "👣 Petit Poucet : reprendre l'enregistrement";
   }
 } catch(e){}
-
+poucetSetState("neutre");
 
 
 /* ---------- Spots vidéo ---------- */
@@ -499,9 +588,9 @@ const inputTitre        = document.getElementById("inputTitre");
 const inputUrl          = document.getElementById("inputUrl");
 const inputLat          = document.getElementById("inputLat");
 const inputLon          = document.getElementById("inputLon");
-const sliderX           = document.getElementById("sliderX");
-const sliderY           = document.getElementById("sliderY");
-const btnToggleVerif    = document.getElementById("btnToggleVerif");
+const moletteLat        = document.getElementById("moletteLat");
+const moletteLon        = document.getElementById("moletteLon");
+const btnRefreshServer  = document.getElementById("btnRefreshServer");
 const btnAddSpot        = document.getElementById("btnAddSpot");
 const btnUpdateSpot     = document.getElementById("btnUpdateSpot");
 const btnDeleteSpot     = document.getElementById("btnDeleteSpot");
@@ -511,7 +600,17 @@ const adminMarquee      = document.getElementById("adminMarquee");
 let selectedMarker    = null;
 let selectedSpotIndex = -1;
 let pendingLatLon     = null;
-let pendingAVerifier  = 0; // 0 = orange (non vérifié), 1 = cyan (vérifié)
+let pendingAVerifier  = 1; // 1 orange à vérifier, 2 jaune non positionné, 3 cyan positionné, 4 vert bonus
+/* Catégorie d'origine d'un spot passé en jaune par un glide aux molettes,
+   par index : restaurée à la mise à jour, pour ne pas perdre marche/vélo/
+   drone/snow/parapente en déplaçant simplement le spot. */
+const aVerifierAvantGlide = {};
+/* Latitude d'origine d'un spot passé en Bonus/APK/PWA (4/5/6, forcés à
+   47,3) pendant l'édition en cours, par index (-1 = nouveau spot) :
+   restaurée si on revient à une autre catégorie avant la mise à jour,
+   pour qu'un simple essai du bouton rouge/violet/vert ne perde pas
+   la position réelle du spot. */
+const latAvantAlignement = {};
 
 function setAdminStatus(msg){
   if(adminStatus) adminStatus.textContent = msg;
@@ -519,7 +618,8 @@ function setAdminStatus(msg){
 
 /* ---------- Helper : état couleur d'un spot ---------- */
 function spotState(spot){
-  return (spot && spot.aVerifier === 0) ? "a-verifier" : "verifie";
+  return { 1:"a-verifier", 2:"non-positionne", 3:"marche", 4:"bonus",
+           5:"apk", 6:"pwa", 7:"snow", 8:"parapente" }[spot && spot.aVerifier] || "a-verifier";
 }
 
 /* ---------- Helper : changer l'icône d'un marqueur via VideoSpots ---------- */
@@ -588,38 +688,19 @@ function refreshMarkers(){
   }
 }
 
-/* ---------- Synchronisation curseurs ↔ lat/lon ---------- */
-const SLIDER_LAT_MIN = 47.85, SLIDER_LAT_MAX = 48.15;
-const SLIDER_LON_MIN = 6.90,  SLIDER_LON_MAX = 7.45;
-
-function latToSliderY(lat){
-  const t = (lat - SLIDER_LAT_MIN) / (SLIDER_LAT_MAX - SLIDER_LAT_MIN);
-  return Math.round(Math.max(0, Math.min(1, t)) * 1000);
-}
-function sliderYToLat(v){
-  const t = v / 1000;
-  return SLIDER_LAT_MIN + t * (SLIDER_LAT_MAX - SLIDER_LAT_MIN);
-}
-function lonToSliderX(lon){
-  const t = (lon - SLIDER_LON_MIN) / (SLIDER_LON_MAX - SLIDER_LON_MIN);
-  return Math.round(Math.max(0, Math.min(1, t)) * 1000);
-}
-function sliderXToLon(v){
-  const t = v / 1000;
-  return SLIDER_LON_MIN + t * (SLIDER_LON_MAX - SLIDER_LON_MIN);
-}
-
+/* ---------- Coordonnées : champs + molettes (sans inertie) ---------- */
 function setCoordsFields(lat, lon){
   inputLat.value = lat.toFixed(6);
   inputLon.value = lon.toFixed(6);
-  sliderY.value  = latToSliderY(lat);
-  sliderX.value  = lonToSliderX(lon);
 }
 
 /* Mise à jour live du marqueur sélectionné (ou du pending) */
 function applyCoordsFromFields(){
-  const lat = parseFloat(inputLat.value);
+  let lat = parseFloat(inputLat.value);
   const lon = parseFloat(inputLon.value);
+  /* Bonus / APK / PWA : latitude verrouillée à 47,3, seule la longitude
+     se règle (molette ou champ), pour rester alignés sur la ligne. */
+  if([4,5,6].includes(pendingAVerifier)) lat = 47.3;
   if(isNaN(lat) || isNaN(lon)) return;
   if(selectedMarker){
     selectedMarker.setLatLng([lat, lon]);
@@ -633,67 +714,145 @@ function applyCoordsFromFields(){
   }
 }
 
-/* ---------- Flèches ▲▼ sur les champs lat/lon ---------- */
-document.querySelectorAll(".coord-row .arrow").forEach(btn => {
-  btn.addEventListener("click", () => {
-    const target = document.getElementById(btn.dataset.target);
-    const dir = parseFloat(btn.dataset.dir);
-    if(!target) return;
-    const cur = parseFloat(target.value);
-    const step = 0.0001;
-    target.value = (isNaN(cur) ? 0 : cur + dir * step).toFixed(6);
-    applyCoordsFromFields();
-  });
-});
+inputLat.addEventListener("input", applyCoordsFromFields);
+inputLon.addEventListener("input", applyCoordsFromFields);
 
-inputLat.addEventListener("input", () => {
-  const lat = parseFloat(inputLat.value);
-  if(!isNaN(lat)) sliderY.value = latToSliderY(lat);
-  applyCoordsFromFields();
-});
-inputLon.addEventListener("input", () => {
-  const lon = parseFloat(inputLon.value);
-  if(!isNaN(lon)) sliderX.value = lonToSliderX(lon);
-  applyCoordsFromFields();
-});
+/* Molette : on la glisse au doigt ou à la souris ; tant qu'on tient
+   appuyé, la mire continue à la vitesse du geste ; relâcher arrête net,
+   sans inertie. Rouge pendant le glide ; si le spot a bougé, il passe
+   en jaune « non positionné » (2) tant qu'il n'est pas mis à jour. */
+function makeMolette(el, axis){
+  if(!el) return;
+  let angle = 0, dragging = false, lastPos = 0, lastTime = 0, raf = null, moved = false;
+  let holdVel = 0;   /* px/ms du dernier geste : tant qu'on tient, ça continue */
 
-sliderY.addEventListener("input", () => {
-  const lat = sliderYToLat(parseFloat(sliderY.value));
-  inputLat.value = lat.toFixed(6);
-  applyCoordsFromFields();
-});
-sliderX.addEventListener("input", () => {
-  const lon = sliderXToLon(parseFloat(sliderX.value));
-  inputLon.value = lon.toFixed(6);
-  applyCoordsFromFields();
-});
-
-/* ---------- Toggle « À vérifier » ---------- */
-if(btnToggleVerif){
-  btnToggleVerif.addEventListener("click", () => {
-    const pressed = btnToggleVerif.getAttribute("aria-pressed") === "true";
-    const newVal = pressed ? 1 : 0; // pressed=true (actuellement "À vérifier") -> on passe à "Vérifié" (1)
-    const newPressed = !pressed;
-    btnToggleVerif.setAttribute("aria-pressed", String(newPressed));
-    btnToggleVerif.textContent = newPressed ? "⚠️ À vérifier" : "✅ Vérifié";
-
-    if(selectedMarker){
-      const spots = window.VideoSpots?.getSpots ? window.VideoSpots.getSpots() : [];
-      if(spots[selectedSpotIndex]){
-        spots[selectedSpotIndex].aVerifier = newVal;
-        setMarkerIcon(selectedMarker, newVal === 0 ? "a-verifier" : "verifie");
-      }
+  function render(){ el.style.setProperty("--angle", angle + "deg"); }
+  function degPerPixel(){
+    return 360 / (256 * Math.pow(2, map.getZoom()));
+  }
+  function applyDelta(px){
+    if(!px) return;
+    if(axis === "lat" && [4,5,6].includes(pendingAVerifier)){
+      inputLat.value = "47.300000";
+      setAdminStatus("Latitude verrouillée à 47,3 (Bonus/APK/PWA) : réglez la longitude.");
+      return;
+    }
+    moved = true;
+    angle += px * 2;
+    render();
+    const d = px * degPerPixel();
+    if(axis === "lat"){
+      const lat = parseFloat(inputLat.value);
+      if(!isNaN(lat)) inputLat.value = (lat + d).toFixed(6);
     } else {
-      pendingAVerifier = newVal;
+      const lon = parseFloat(inputLon.value);
+      if(!isNaN(lon)) inputLon.value = (lon + d).toFixed(6);
+    }
+    applyCoordsFromFields();
+    if(selectedMarker) setMarkerIcon(selectedMarker, "glide");
+  }
+  function endGlide(){
+    if(selectedMarker && moved){
+      const spots = window.VideoSpots?.getSpots ? window.VideoSpots.getSpots() : [];
+      const spot = spots[selectedSpotIndex];
+      if(spot && ![4,5,6].includes(spot.aVerifier)){
+        if(spot.aVerifier !== 2) aVerifierAvantGlide[selectedSpotIndex] = spot.aVerifier;
+        spot.aVerifier = 2;               /* bougé, non mis à jour : jaune */
+        setVerifChoice(2);
+      }
+      setMarkerIcon(selectedMarker, spot ? spotState(spot) : "selected");
+      setAdminStatus("Spot déplacé (jaune = non positionné). Mettez à jour : sa catégorie d'origine sera restaurée, puis enregistrez.");
+    }
+    moved = false;
+  }
+  function holdLoop(){
+    if(!dragging){ raf = null; return; }
+    /* Bouton maintenu sans bouger : la mire continue à la vitesse du geste */
+    if(performance.now() - lastTime > 60 && Math.abs(holdVel) > 0.02){
+      applyDelta(holdVel * 16);
+    }
+    raf = requestAnimationFrame(holdLoop);
+  }
+  el.addEventListener("pointerdown", (e) => {
+    dragging = true; moved = false; holdVel = 0;
+    lastPos = (axis === "lat") ? e.clientY : e.clientX;
+    lastTime = performance.now();
+    el.setPointerCapture(e.pointerId);
+    if(!raf) raf = requestAnimationFrame(holdLoop);
+    e.preventDefault();
+  });
+  el.addEventListener("pointermove", (e) => {
+    if(!dragging) return;
+    const pos = (axis === "lat") ? e.clientY : e.clientX;
+    const now = performance.now();
+    const delta = (axis === "lat") ? (lastPos - pos) : (pos - lastPos);
+    const dt = Math.max(1, now - lastTime);
+    if(delta) holdVel = 0.7 * holdVel + 0.3 * (delta / dt);
+    lastPos = pos; lastTime = now;
+    applyDelta(delta);
+  });
+  const release = () => {
+    if(!dragging) return;
+    dragging = false; holdVel = 0;        /* pas d'inertie : relâcher arrête net */
+    if(raf){ cancelAnimationFrame(raf); raf = null; }
+    endGlide();
+  };
+  el.addEventListener("pointerup", release);
+  el.addEventListener("pointercancel", release);
+  el.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    applyDelta(-Math.sign(e.deltaY) * 12);
+    clearTimeout(el._wheelTimer);
+    el._wheelTimer = setTimeout(endGlide, 250);
+  }, { passive: false });
+  render();
+}
+makeMolette(moletteLat, "lat");
+makeMolette(moletteLon, "lon");
+
+/* ---------- Choix de l'état aVerifier (4 couleurs) ---------- */
+function setVerifChoice(val){
+  document.querySelectorAll('input[name="aVerifier"]').forEach(r => {
+    r.checked = (parseInt(r.value, 10) === val);
+  });
+  pendingAVerifier = val;
+}
+document.querySelectorAll('input[name="aVerifier"]').forEach(radio => {
+  radio.addEventListener("change", () => {
+    const val = parseInt(radio.value, 10);
+    const avant = pendingAVerifier;
+    pendingAVerifier = val;
+    /* Choix explicite de l'administrateur : il prime sur la catégorie
+       d'origine mémorisée lors du glide. */
+    if(selectedSpotIndex >= 0) delete aVerifierAvantGlide[selectedSpotIndex];
+    const spots = window.VideoSpots?.getSpots ? window.VideoSpots.getSpots() : [];
+    const spot = selectedMarker ? spots[selectedSpotIndex] : null;
+    if([4,5,6].includes(val) && ![4,5,6].includes(avant)){
+      /* Mémoriser la latitude réelle avant l'alignement à 47,3 */
+      const latActuelle = spot ? spot.lat : parseFloat(inputLat.value);
+      if(!isNaN(latActuelle)) latAvantAlignement[selectedSpotIndex] = latActuelle;
+    }
+    if([4,5,6].includes(val)){
+      /* Bonus / APK / PWA : alignés systématiquement sur la latitude 47,3 */
+      inputLat.value = "47.300000";
+      applyCoordsFromFields();
+    } else if([4,5,6].includes(avant) &&
+              latAvantAlignement[selectedSpotIndex] != null){
+      /* Retour à une autre catégorie avant mise à jour : la position
+         réelle du spot est restaurée, rien n'est perdu. */
+      const latOrigine = latAvantAlignement[selectedSpotIndex];
+      delete latAvantAlignement[selectedSpotIndex];
+      inputLat.value = latOrigine.toFixed(6);
+      if(spot) spot.lat = latOrigine;
+      applyCoordsFromFields();
+    }
+    if(selectedMarker && spot){
+      spot.aVerifier = val;
+      if([4,5,6].includes(val)) spot.lat = 47.3;
+      setMarkerIcon(selectedMarker, spotState(spot));
     }
   });
-}
-
-function setToggleVerif(aVerifier){
-  const pressed = (aVerifier === 0);
-  btnToggleVerif.setAttribute("aria-pressed", String(pressed));
-  btnToggleVerif.textContent = pressed ? "⚠️ À vérifier" : "✅ Vérifié";
-}
+});
 
 /* ---------- Passage en mode édition / création ---------- */
 function enterCreateMode(latlng){
@@ -707,15 +866,16 @@ function enterCreateMode(latlng){
 
   selectedSpotIndex = -1;
   selectedMarker = null;
+  delete latAvantAlignement[-1];
   pendingLatLon = latlng ? [latlng.lat, latlng.lng] : null;
-  pendingAVerifier = 0;
+  pendingAVerifier = 1;   /* orange, à vérifier, par défaut */
 
   adminFormTitle.textContent = "Nouveau spot";
   inputTitre.value = "";
   inputUrl.value = "";
-  if(latlng) setCoordsFields(latlng.lat, latlng.lng);
-  else { inputLat.value = ""; inputLon.value = ""; sliderX.value = 500; sliderY.value = 500; }
-  setToggleVerif(0);
+  if(latlng) setCoordsFields(latlng.lat, latlng.lng);   /* clic carte : molettes réinitialisées ici */
+  else { inputLat.value = ""; inputLon.value = ""; }
+  setVerifChoice(1);
 
   btnAddSpot.style.display = "";
   btnUpdateSpot.style.display = "none";
@@ -737,13 +897,14 @@ function enterEditMode(idx, marker, spot){
 
   selectedSpotIndex = idx;
   selectedMarker = marker;
+  if(![4,5,6].includes(spot.aVerifier)) delete latAvantAlignement[idx];
   setMarkerIcon(marker, "selected");
 
   adminFormTitle.textContent = "✏️ Spot sélectionné";
   inputTitre.value = spot.titre || "";
   inputUrl.value = spot.videoId || "";
   setCoordsFields(spot.lat, spot.lon);
-  setToggleVerif(spot.aVerifier);
+  setVerifChoice(spot.aVerifier);
 
   btnAddSpot.style.display = "none";
   btnUpdateSpot.style.display = "";
@@ -803,13 +964,15 @@ if(btnAddSpot){
     if(!titre){ alert("Titre obligatoire"); return; }
     if(!rawUrl){ alert("Lien ou ID YouTube obligatoire"); return; }
     const videoId = extractYouTubeId(rawUrl);
-    const newSpot = { titre, lat, lon, videoId, aVerifier: pendingAVerifier };
+    const newSpot = { titre, lat: [4,5,6].includes(pendingAVerifier) ? 47.3 : lat,
+                      lon, videoId, aVerifier: pendingAVerifier };
+    delete latAvantAlignement[-1];
 
     if(window.VideoSpots?.addSpot){
       window.VideoSpots.addSpot(newSpot);
       refreshMarkers();
       enterCreateMode(null);
-      setAdminStatus("Spot ajouté (orange = à vérifier). Pensez à enregistrer.");
+      setAdminStatus("Spot ajouté. Pensez à enregistrer.");
     } else {
       alert("API VideoSpots.addSpot indisponible");
     }
@@ -830,7 +993,17 @@ if(btnUpdateSpot){
     const lon = parseFloat(inputLon.value);
     if(!isNaN(lat)) spot.lat = lat;
     if(!isNaN(lon)) spot.lon = lon;
-    // aVerifier déjà mis à jour en live par le toggle
+    /* Jaune venu d'un glide : restaurer la catégorie d'origine
+       (marche/vélo/drone/snow/parapente/orange) au lieu de l'écraser. */
+    const avantGlide = aVerifierAvantGlide[selectedSpotIndex];
+    if(pendingAVerifier === 2 && avantGlide != null && avantGlide !== 2){
+      spot.aVerifier = avantGlide;
+      delete aVerifierAvantGlide[selectedSpotIndex];
+    } else {
+      spot.aVerifier = pendingAVerifier;   /* choix couleur en cours */
+    }
+    if([4,5,6].includes(spot.aVerifier)) spot.lat = 47.3;
+    delete latAvantAlignement[selectedSpotIndex];  /* alignement confirmé */
 
     const idxToReselect = selectedSpotIndex;
     refreshMarkers();
@@ -874,6 +1047,9 @@ if(btnDeleteSpot) btnDeleteSpot.onclick = deleteSelectedSpot;
 // Touche Del — active quel que soit aVerifier
 document.addEventListener("keydown", (e) => {
   if(!isAdmin) return;
+  /* Ne pas supprimer le spot quand on tape dans un champ (titre, URL…) */
+  if(e.target && e.target.closest &&
+     e.target.closest("input, textarea, select, [contenteditable]")) return;
   if((e.key === "Delete" || e.key === "Del") && selectedSpotIndex >= 0){
     e.preventDefault();
     deleteSelectedSpot();
@@ -888,6 +1064,27 @@ if(btnSaveAll){
       return;
     }
     if(!confirm("Voulez-vous mettre à jour la base de données Spots Vidéos ?")) return;
+    /* Spots déplacés aux molettes mais pas encore « mis à jour » : le jaune
+       est transitoire, on restaure leur catégorie d'origine avant
+       l'enregistrement, sinon elle serait perdue dans le fichier. */
+    const spotsSave = window.VideoSpots?.getSpots ? window.VideoSpots.getSpots() : [];
+    let restaures = 0;
+    Object.keys(aVerifierAvantGlide).forEach(k => {
+      const s = spotsSave[k];
+      if(s && s.aVerifier === 2){ s.aVerifier = aVerifierAvantGlide[k]; restaures++; }
+      delete aVerifierAvantGlide[k];
+    });
+    if(restaures){
+      const lg = window.VideoSpots?.getLayerGroup ? window.VideoSpots.getLayerGroup() : null;
+      if(lg) lg.eachLayer(layer => {
+        if(layer instanceof L.Marker && spotsSave[layer._spotIndex])
+          setMarkerIcon(layer, spotState(spotsSave[layer._spotIndex]));
+      });
+      if(selectedSpotIndex >= 0 && spotsSave[selectedSpotIndex]){
+        setVerifChoice(spotsSave[selectedSpotIndex].aVerifier);
+        if(selectedMarker) setMarkerIcon(selectedMarker, "selected");
+      }
+    }
     const data = window.VideoSpots.exportJSON();
     setAdminStatus("Enregistrement en cours…");
     try {
@@ -897,7 +1094,9 @@ if(btnSaveAll){
         body: JSON.stringify(data)
       });
       if(!res.ok) throw new Error("HTTP " + res.status);
-      setAdminStatus("✅ Enregistré (" + data.spotsvideo.length + " spots)");
+      Object.keys(latAvantAlignement).forEach(k => delete latAvantAlignement[k]);
+      setAdminStatus("✅ Enregistré (" + data.spotsvideo.length + " spots" +
+        (restaures ? ", " + restaures + " catégorie(s) restaurée(s)" : "") + ")");
       setStatus("Base VideoSpots mise à jour");
     } catch(err){
       console.error(err);
@@ -905,6 +1104,34 @@ if(btnSaveAll){
       alert("Échec de l'enregistrement : " + err.message +
             "\n\nVérifiez que serve_admin.py est lancé (python serve_admin.py).");
     }
+  };
+}
+
+/* ---------- Mettre à jour : cache vidé, rechargement fort ---------- */
+if(btnRefreshServer){
+  btnRefreshServer.onclick = async () => {
+    setAdminStatus("Mise à jour : vidage des caches…");
+    try {
+      /* 1) caches du service worker */
+      if("caches" in window){
+        const keys = await caches.keys();
+        await Promise.all(keys.map(k => caches.delete(k)));
+      }
+      /* 2) service worker : mise à jour forcée */
+      if("serviceWorker" in navigator){
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map(r => r.update().catch(() => {})));
+      }
+      /* 3) si serve_admin.py répond, il relit la base ; sinon on continue quand même */
+      try { await fetch("/__refresh", { method: "POST", cache: "no-store" }); } catch(e){}
+      setAdminStatus("✅ Caches vidés, rechargement…");
+    } catch(err){
+      console.warn("[mise à jour]", err);
+    }
+    /* 4) rechargement avec cache-busting : fichiers frais garantis */
+    const url = new URL(location.href);
+    url.searchParams.set("maj", Date.now());
+    location.replace(url.toString());
   };
 }
 
@@ -939,7 +1166,6 @@ function disableAdminEvents(){
   pendingLatLon = null;
   inputLat.value = ""; inputLon.value = "";
   inputTitre.value = ""; inputUrl.value = "";
-  sliderX.value = 500; sliderY.value = 500;
   btnAddSpot.disabled = true;
   if(map && map.dragging) map.dragging.enable();
 }

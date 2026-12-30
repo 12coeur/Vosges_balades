@@ -26,12 +26,25 @@ async function loadJSON(){
   const res = await fetch(SPOTS_URL + "?v=" + Date.now());
   if(!res.ok) throw new Error("Impossible de charger " + SPOTS_URL);
   const data = await res.json();
-  spots = (data.spotsvideo || []).map(s => ({ ...s, _dirty: false }));
+  const raw = data.spotsvideo || [];
+  /* Ancien format (0 = à vérifier, 1 = vérifié) converti une fois :
+     0 -> 1 orange, 1 -> 3 cyan. Le nouveau format est marqué aVerifierVersion: 2. */
+  const ancienFormat = data.aVerifierVersion !== 2 &&
+    raw.every(s => s.aVerifier === 0 || s.aVerifier === 1 || s.aVerifier == null);
+  spots = raw.map(s => {
+    let a = s.aVerifier;
+    if(ancienFormat) a = (a === 1) ? 3 : 1;
+    if(![1,2,3,4,5,6,7,8].includes(a)) a = 1;
+    const spot = { ...s, aVerifier: a, _dirty: false };
+    if([4,5,6].includes(a)) spot.lat = 47.3;   /* bonus/APK/PWA : toujours alignés sur 47,3 */
+    return spot;
+  });
   return spots;
 }
 
 /* ---------- Icône selon état ---------- */
-// état : "a-verifier" (orange, aVerifier=0) | "verifie" (cyan, aVerifier=1) | "selected" (jaune)
+// états aVerifier : 1 orange à vérifier | 2 jaune non positionné | 3 cyan positionné | 4 vert bonus
+// "selected" = sélection admin, "glide" = rouge pendant le glissement aux molettes
 function spotIcon(state){
   return L.divIcon({
     className: "spot-icon spot-" + state,
@@ -42,7 +55,8 @@ function spotIcon(state){
 }
 
 function stateFromSpot(spot){
-  return (spot.aVerifier === 0) ? "a-verifier" : "verifie";
+  return { 1:"a-verifier", 2:"non-positionne", 3:"marche", 4:"bonus",
+           5:"apk", 6:"pwa", 7:"snow", 8:"parapente" }[spot.aVerifier] || "a-verifier";
 }
 
 function buildPopup(spot){
@@ -60,7 +74,8 @@ function buildPopup(spot){
        </a>`
     : `<div class="no-video">Aucune vidéo</div>`;
 
-  const warn = (spot.aVerifier === 0) ? '<span class="warn">⚠ à vérifier</span>' : '';
+  const warn = (spot.aVerifier === 1) ? '<span class="warn">⚠ à vérifier</span>'
+    : (spot.aVerifier === 2) ? '<span class="warn">⚠ non positionné</span>' : '';
 
   return `<div class="spot-popup">
     <div class="spot-title">${escapeHtml(spot.titre)} ${warn}</div>
@@ -90,6 +105,7 @@ function computeGroups(){
   let items = [];
   spots.forEach((s, i) => {
     if(isNaN(s.lat) || isNaN(s.lon)) return;
+    if([4,5,6].includes(s.aVerifier)) return;   /* alignés 47,3 : toujours individuels */
     items.push({ idx: [i], p: mapRef.project([s.lat, s.lon], z), n: 1, r: PIN_R });
   });
 
@@ -184,8 +200,11 @@ function openStar(group, D){
   }
 
   const el = document.createElement("div");
-  el.className = "spot-star";
-  L.DomEvent.disableClickPropagation(el);
+el.className = "spot-star";
+L.DomEvent.disableClickPropagation(el);
+
+el.addEventListener("mouseenter", cancelStarClose);
+el.addEventListener("mouseleave", scheduleStarClose);
 
   const NS = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(NS, "svg");
@@ -332,6 +351,9 @@ function render(){
       if(g.idx.length === 1) layerGroup.addLayer(createSpotMarker(spots[g.idx[0]], g.idx[0]));
       else layerGroup.addLayer(createClusterMarker(g));
     });
+    spots.forEach((spot, idx) => {
+      if([4,5,6].includes(spot.aVerifier)) layerGroup.addLayer(createSpotMarker(spot, idx));
+    });
   }
 
   layerGroup.addTo(mapRef);
@@ -369,7 +391,17 @@ window.VideoSpots = {
     adminMode = false;
     if(layerGroup) render();
   },
-  addSpot(spot){ spots.push({ ...spot, _dirty: true }); },
+  addSpot(spot){
+    const s = { ...spot, _dirty: true };
+    if([4,5,6].includes(s.aVerifier)) s.lat = 47.3;
+    spots.push(s);
+  },
+  async reload(map){
+    spots = [];
+    await loadJSON();
+    if(map) mapRef = map;
+    return render();
+  },
   removeSpot(index){
     if(index >= 0 && index < spots.length) spots.splice(index, 1);
   },
@@ -384,8 +416,10 @@ window.VideoSpots = {
 
   exportJSON(){
     return {
+      aVerifierVersion: 2,
       spotsvideo: spots.map(s => {
         const { _dirty, ...clean } = s;
+        if([4,5,6].includes(clean.aVerifier)) clean.lat = 47.3;
         return clean;
       })
     };
