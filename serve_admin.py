@@ -25,10 +25,35 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()
 
-    # --- Enregistrement ---
+    # --- Pas de cache : la réactualisation voit toujours les fichiers frais ---
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path == "/__ping":
+            self._send_json(200, {"ok": True, "cible": str(TARGET)})
+            return
+        super().do_GET()
+
+    # --- Enregistrement / réactualisation ---
     def do_POST(self):
         # Nettoyage éventuel de l'URL (ex: /__save_spots?x=1)
         path = self.path.split("?", 1)[0]
+
+        if path == "/__refresh":
+            # Réactualise le serveur local : relit la base et renvoie son état.
+            # Les fichiers sont servis sans cache (voir end_headers), le front
+            # recharge ensuite les spots depuis VideoSpots.json.
+            try:
+                data = json.loads(TARGET.read_text(encoding="utf-8"))
+                n = len(data.get("spotsvideo", []))
+            except Exception as e:
+                self._send_json(500, {"ok": False, "error": f"Base illisible: {e}"})
+                return
+            self._send_json(200, {"ok": True, "spots": n})
+            return
 
         if path != "/__save_spots":
             self._send_json(404, {"ok": False, "error": f"Route inconnue: {path}"})
