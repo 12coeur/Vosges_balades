@@ -6,9 +6,16 @@ html, body {
   padding: 0;
   font-family: 'Segoe UI', system-ui, sans-serif;
   color: #0e1420;
-  background: #eef2f5;
-}
- 
+  background: #eef2f5;}
+ #topbar{position:relative;display:flex;align-items:center;}
+    #headerLogo{
+      position:absolute;
+      left:50%;
+      top:80%;
+      transform:translate(-50%,-50%);
+      height:190%;
+      width:auto;}
+
 /* ============ Header ============ */
 #topbar {
   position: fixed;
@@ -129,6 +136,147 @@ html, body {
 
 /* ============ Spots vidéo ============ */
 
+/* ============ Bulles des spots agrégés ============ */
+
+.spot-cluster {
+  background: transparent !important;
+  border: none !important;
+}
+
+.spot-bubble {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  border-radius: 50%;
+
+  background: rgba(48, 156, 166, 0.5);
+
+  border: 2px solid rgba(255, 255, 255, 0.9);
+
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+
+  color: #fff;
+  font-weight: 700;
+
+  cursor: pointer;
+
+  transition: transform 0.15s, background 0.15s;
+}
+
+.spot-bubble:hover {
+  transform: scale(1.12);
+  background: rgba(48, 156, 166, 0.75);
+}
+
+
+/* ============ Étoile des miniatures ============ */
+
+.spot-star {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 800;
+  pointer-events: none;
+}
+
+.spot-star svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.spot-star svg line {
+  stroke: rgba(48, 156, 166, 0.75);
+  stroke-width: 2;
+  stroke-dasharray: 5 4;
+}
+
+/* Miniatures */
+
+.spot-star-thumb {
+  position: absolute;
+  width: 64px;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 7px;
+  background: #fff;
+  border: 3px solid #309CA6;
+  box-shadow: 0 3px 10px rgba(0,0,0,.4);
+  cursor: pointer;
+  pointer-events: auto;
+  opacity: 0;
+  animation: spotThumbIn .25s ease forwards;
+  z-index: 2;
+}
+
+.spot-star-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.spot-star-thumb.a-verifier { border-color: orange; }
+.spot-star-thumb.non-positionne { border-color: #FFD600; }
+.spot-star-thumb.marche { border-color: cyan; }
+.spot-star-thumb.apk { border-color: #dc2626; }
+.spot-star-thumb.pwa { border-color: #7c3aed; }
+.spot-star-thumb.snow { border-color: #fff; }
+.spot-star-thumb.parapente { border-color: #2563eb; }
+.spot-star-thumb.bonus { border-color: #22c55e; }
+
+.spot-star-thumb:hover {
+  transform: scale(1.2);
+  z-index: 10;
+}
+
+/* Apparition progressive */
+
+@keyframes spotThumbIn {
+  from {
+    opacity: 0;
+    transform: scale(.5);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* Bouton +N */
+
+.spot-star-more {
+  position: absolute;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  border: 2px solid white;
+  background: #309CA6;
+  color: white;
+  font-weight: bold;
+  font-size: 15px;
+  box-shadow: 0 3px 10px rgba(0,0,0,.4);
+  cursor: pointer;
+  pointer-events: auto;
+  z-index: 5;
+}
+
+.spot-star-more:hover {
+  background: #247b83;
+  transform: scale(1.12);
+}
+
+
 /* Conteneur Leaflet du marqueur */
 .spot-icon {
   background: transparent;
@@ -147,19 +295,49 @@ html, body {
 }
 .spot-pin:hover { transform: scale(1.25); }
 
-/* États du spot (pilotés par aVerifier + sélection admin) */
-.spot-a-verifier .spot-pin {           /* aVerifier = 0 → orange */
+/* États du spot (aVerifier : 1 orange, 2 jaune, 3 cyan, 4 vert bonus) */
+.spot-a-verifier .spot-pin {           /* 1 → orange, à vérifier */
   background: orange;
   box-shadow: 0 0 8px orange;
 }
-.spot-verifie .spot-pin {              /* aVerifier = 1 → cyan */
-  background: cyan;
+.spot-non-positionne .spot-pin {       /* 2 → jaune, bougé mais non mis à jour */
+  background: #FFD600;
+  box-shadow: 0 0 8px #FFD600;
+}
+/* 3 → cyan plein (alpha 1) : marche, vélo et drone */
+.spot-marche .spot-pin {
+  background: rgba(0, 255, 255, 1);
   box-shadow: 0 0 8px cyan;
 }
-.spot-selected .spot-pin {             /* sélection admin → jaune */
-  background: #FFD600;
-  box-shadow: 0 0 10px #FFD600;
+.spot-apk .spot-pin {                  /* 5 → rouge plein, APK (aligné 47,3) */
+  background: rgba(220, 38, 38, 1);
+  box-shadow: 0 0 8px #dc2626;
+}
+.spot-pwa .spot-pin {                  /* 6 → violet plein, PWA (aligné 47,3) */
+  background: rgba(124, 58, 237, 1);
+  box-shadow: 0 0 8px #7c3aed;
+}
+.spot-snow .spot-pin {                 /* 7 → blanc plein, snow */
+  background: rgba(255, 255, 255, 1);
+  border-color: #94a3b8;
+  box-shadow: 0 0 8px rgba(148,163,184,.9);
+}
+.spot-parapente .spot-pin {            /* 8 → bleu plein, parapente */
+  background: rgba(37, 99, 235, 1);
+  box-shadow: 0 0 8px #2563eb;
+}
+.spot-bonus .spot-pin {                /* 4 → vert, bonus (latitude 47,3) */
+  background: #22c55e;
+  box-shadow: 0 0 8px #22c55e;
+}
+.spot-selected .spot-pin {             /* sélection admin : anneau, couleur d'état conservée */
+  box-shadow: 0 0 0 3px #7a1c1c, 0 0 10px rgba(0,0,0,.5);
   transform: scale(1.2);
+}
+.spot-glide .spot-pin {                /* pendant le glissement aux molettes : rouge */
+  background: #dc2626;
+  box-shadow: 0 0 12px #dc2626;
+  transform: scale(1.25);
 }
 
 /* Plus de drag : curseur pointeur sur les marqueurs */
@@ -365,60 +543,69 @@ body.admin #adminMarquee { display: block; }
   min-height: 14px;
 }
 
-/* Ligne coordonnée + flèches ▲▼ */
+/* Ligne coordonnée + molette */
 #adminWindowBody .coord-row {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
 }
 #adminWindowBody .coord-row input[type="number"] {
   flex: 1;
 }
-#adminWindowBody .coord-row .arrow {
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  flex: 0 0 28px;
-  font-size: 11px;
-  line-height: 1;
-  border-radius: 6px;
-  background: #f1f5f9;
-  border: 1px solid #cbd5e1;
-  color: #334155;
-  cursor: pointer;
-}
-#adminWindowBody .coord-row .arrow:hover { background: #e2e8f0; }
-#adminWindowBody .coord-row .arrow:active { background: #cbd5e1; }
 
-/* Curseurs X/Y */
-#adminWindowBody input[type="range"] {
-  width: 100%;
-  accent-color: #309CA6;
-  cursor: pointer;
+/* Molette à inertie : on glisse, on lance, elle continue en ralentissant */
+.molette {
+  --angle: 0deg;
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
+  border-radius: 50%;
+  border: 2px solid #991b1b;
+  background:
+    conic-gradient(from var(--angle), #dc2626 0 30deg, #fca5a5 30deg 60deg,
+                   #dc2626 60deg 90deg, #fca5a5 90deg 120deg,
+                   #dc2626 120deg 150deg, #fca5a5 150deg 180deg,
+                   #dc2626 180deg 210deg, #fca5a5 210deg 240deg,
+                   #dc2626 240deg 270deg, #fca5a5 270deg 300deg,
+                   #dc2626 300deg 330deg, #fca5a5 330deg 360deg);
+  box-shadow: inset 0 0 0 6px #fff, 0 2px 6px rgba(0,0,0,.25);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
+.molette:active { cursor: grabbing; border-color: #dc2626; }
 
-/* Bouton toggle « À vérifier » */
-#adminWindowBody .toggle-btn {
-  width: 100%;
-  padding: 8px 10px;
-  border-radius: 6px;
-  border: 1px solid #cbd5e1;
-  background: #f1f5f9;
+/* Choix de l'état aVerifier : 4 couleurs */
+.verif-choices {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr); /* 8 choix, 2 rangées */
+  gap: 6px;
+}
+.verif-choice {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 12px 4px;
+  min-height: 64px;
+  justify-content: center;
+  border: 2px solid #cbd5e1;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
   cursor: pointer;
-  font-size: 13px;
-  font-weight: 600;
-  transition: background .15s, border-color .15s;
 }
-#adminWindowBody .toggle-btn[aria-pressed="true"] {
-  background: orange;
-  border-color: #e69500;
-  color: #fff;
-}
-#adminWindowBody .toggle-btn[aria-pressed="false"] {
-  background: cyan;
-  border-color: #0097a7;
-  color: #003b40;
-}
+.verif-choice:has(input:checked) { border-color: #0e1420; box-shadow: 0 0 0 2px #0e1420 inset; }
+.verif-1 { background: rgba(255,165,0,1); color: #fff; }
+.verif-2 { background: rgba(255,214,0,1); }
+.verif-3 { background: rgba(0,255,255,1); }
+.verif-4 { background: rgba(34,197,94,1); color: #fff; }
+.verif-5 { background: rgba(220,38,38,1); color: #fff; }
+.verif-6 { background: rgba(124,58,237,1); color: #fff; }
+.verif-7 { background: rgba(255,255,255,1); }
+.verif-8 { background: rgba(37,99,235,1); color: #fff; }
 
 /* ============ Responsive ============ */
 @media (max-width: 600px) {
@@ -430,14 +617,14 @@ body.admin #adminMarquee { display: block; }
 
 /* ============ Sélecteur de couches + bouton zoom tout ============ */
 
-/* Image Cigogne dans le carré du sélecteur de couches */
+/* Cigogne animée, fond transparent, dans le carré du sélecteur de couches */
 .leaflet-control-layers .leaflet-control-layers-toggle,
 .leaflet-retina .leaflet-control-layers-toggle {
-  background-image: url(data:image/png;base64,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) !important;
-  background-size: 32px 32px;
+  background-image: url(../images/Cigogne.gif) !important;
+  background-size: contain;
   background-position: center;
   background-repeat: no-repeat;
-  background-color: #dceef7;
+  background-color: transparent;
 }
 
 /* Bouton "zoom tout" : remplace l'ancienne boussole (texte ou image du HTML) */
@@ -513,99 +700,40 @@ body.admin #adminMarquee { display: block; }
 }
 #btnLocate svg { display: block; }
 
-/* ============ Bouton Petit Poucet ============ */
-#mapTools #btnPoucet.poucet-active {
-  background: #fee2e2 !important;
-  border-color: #fca5a5 !important;
-  animation: poucet-pulse 1.6s ease-in-out infinite;
+/* ============ Case Petit Poucet (en haut à gauche) ============ */
+/* Fond transparent : le GIF bouge, il reste visible sur la carte */
+#poucetBox {
+  background: transparent;
+  border: none;
+  box-shadow: none;
 }
-@keyframes poucet-pulse {
-  0%, 100% { box-shadow: 0 2px 8px rgba(0,0,0,.15); }
-  50% { box-shadow: 0 0 0 6px rgba(220,38,38,.25); }
-}
-/* ============ Regroupement des spots : bulles + étoile de miniatures ============ */
-/* À AJOUTER À LA FIN DE css/app.css (ou dans css/videoSpots.css) */
-
-.spot-cluster { background: transparent; border: none; }
-
-.spot-bubble {
-  box-sizing: border-box;
+#poucetBox button {
   display: flex;
   align-items: center;
-  justify-content: center;
-  border-radius: 50%;
-  background: rgba(48,156,166,.93);
-  color: #fff;
-  font-weight: 700;
-  font-family: 'Segoe UI', system-ui, sans-serif;
-  border: 3px solid #fff;
-  box-shadow: 0 2px 8px rgba(0,0,0,.45), 0 0 0 4px rgba(48,156,166,.25);
-  cursor: pointer;
-  user-select: none;
-  animation: bubble-in .18s ease-out;
-  transition: transform .15s;
-}
-.spot-bubble:hover { transform: scale(1.1); }
-@keyframes bubble-in { from { transform: scale(.4); opacity: 0; } to { transform: scale(1); opacity: 1; } }
-
-/* Calque de l'étoile : couvre la carte, au-dessus des marqueurs, sous les boutons */
-.spot-star {
-  position: absolute;
-  inset: 0;
-  z-index: 700;
-  pointer-events: none;      /* seules les miniatures captent la souris */
-  overflow: hidden;
-}
-.spot-star svg {
-  position: absolute;
-  inset: 0;
+  gap: 8px;
   width: 100%;
-  height: 100%;
-  overflow: visible;
-}
-.spot-star line {
-  stroke: #309CA6;
-  stroke-width: 2;
-  stroke-linecap: round;
-  opacity: .75;
-}
-
-.spot-star-thumb {
-  position: absolute;
-  box-sizing: border-box;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 64px;
-  height: 48px;
-  border-radius: 6px;
-  border: 3px solid cyan;            /* vérifié */
-  background: #0e1420;
-  color: #94a3b8;
-  overflow: hidden;
-  pointer-events: auto;
-  box-shadow: 0 2px 8px rgba(0,0,0,.5);
-  animation: star-in .2s ease-out both;
-  transition: transform .15s;
-}
-.spot-star-thumb.a-verifier { border-color: orange; }   /* à vérifier */
-.spot-star-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.spot-star-thumb:hover { transform: scale(1.5); z-index: 5; }
-@keyframes star-in { from { transform: scale(.3); opacity: 0; } to { transform: scale(1); opacity: 1; } }
-
-/* « +N » quand toutes les miniatures ne tiennent pas dans la fenêtre */
-.spot-star-more {
-  position: absolute;
-  width: 48px;
-  height: 48px;
-  border-radius: 50%;
-  border: 3px solid #fff;
-  background: #0e1420;
-  color: #fff;
-  font-size: 15px;
-  font-weight: 700;
-  pointer-events: auto;
+  padding: 2px;
+  background: transparent;
+  border: none;
+  font-size: 13px;
+  font-family: inherit;
   cursor: pointer;
-  box-shadow: 0 2px 8px rgba(0,0,0,.5);
+  text-align: left;
 }
-.spot-star-more:hover { background: #309CA6; }
+#poucetBox button:hover { background: transparent; }
+#poucetBox button span {
+  background: #fff;              /* libellés sur fond blanc, propres */
+  border-radius: 6px;
+  padding: 3px 8px;
+  box-shadow: 0 1px 4px rgba(0,0,0,.25);
+}
+#poucetBox img {
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
+  pointer-events: none;
+}
+#btnPoucet { justify-content: center; }
+#btnPoucet img { width: 44px; height: 44px; }
+#poucetPanel { background: transparent; }
+#poucetPanel[hidden] { display: none; }
