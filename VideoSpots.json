@@ -174,7 +174,7 @@
       "lat": 47.911577,
       "lon": 6.965107,
       "videoId": "Y5aVlNYMK9g",
-      "aVerifier": 3
+      "aVerifier": 8
     },
     {
       "titre": "Treh 2022",
@@ -188,7 +188,7 @@
       "lat": 47.908131,
       "lon": 6.981761,
       "videoId": "NNiRy5F4Kfw",
-      "aVerifier": 3
+      "aVerifier": 8
     },
     {
       "titre": "Hugstein 2024",
@@ -223,7 +223,7 @@
       "lat": 47.908822,
       "lon": 6.990281,
       "videoId": "o1vFjcMnbmk",
-      "aVerifier": 3
+      "aVerifier": 8
     },
     {
       "titre": "Gommkopf 2022",
@@ -300,7 +300,7 @@
       "lat": 47.903752,
       "lon": 7.09337,
       "videoId": "Zh30bTAuxVA",
-      "aVerifier": 3
+      "aVerifier": 8
     },
     {
       "titre": "Grand Ballon 2026",
@@ -872,7 +872,7 @@
     {
       "titre": "Bouge PP",
       "lat": 47.3,
-      "lon": 7.058783,
+      "lon": 7.061624,
       "videoId": "sykqluY_igI",
       "aVerifier": 6
     },
@@ -1215,7 +1215,7 @@
     {
       "titre": "SOS",
       "lat": 47.3,
-      "lon": 6.934919,
+      "lon": 6.95121,
       "videoId": "byEBniGUThM",
       "aVerifier": 4
     },
@@ -1236,7 +1236,7 @@
     {
       "titre": "SOS",
       "lat": 47.3,
-      "lon": 6.962454,
+      "lon": 6.986352,
       "videoId": "eIptsTtw4eQ",
       "aVerifier": 4
     },
@@ -1427,7 +1427,7 @@
       "lat": 47.8987,
       "lon": 7.129,
       "videoId": "r0mxBX0n_GY",
-      "aVerifier": 3
+      "aVerifier": 7
     },
     {
       "titre": "Rothenbrunnen2023",
@@ -1907,10 +1907,10 @@
     },
     {
       "titre": "Chalet St HUBERT",
-      "lat": 47.544386,
-      "lon": 4.953,
+      "lat": 48.055256,
+      "lon": 7.132525,
       "videoId": "aqUwI6nDV0k",
-      "aVerifier": 2
+      "aVerifier": 3
     },
     {
       "titre": "Petit Hohnack",
@@ -2293,14 +2293,14 @@
     {
       "titre": "Voir une vidéo correctement",
       "lat": 47.3,
-      "lon": 6.896286,
+      "lon": 6.907396,
       "videoId": "6gibUJlA-aI",
       "aVerifier": 4
     },
     {
       "titre": "PIP",
       "lat": 47.3,
-      "lon": 6.860978,
+      "lon": 6.857831,
       "videoId": "c2mbtu8MO44",
       "aVerifier": 4
     },
@@ -2310,6 +2310,48 @@
       "lon": 7.082775,
       "videoId": "wpRblBFsCFA",
       "aVerifier": 6
+    },
+    {
+      "titre": "Compet TVL 2024",
+      "lat": 47.902684,
+      "lon": 6.984255,
+      "videoId": "jtRiOtOWrro",
+      "aVerifier": 8
+    },
+    {
+      "titre": "Treh 19 Juillet 2024",
+      "lat": 47.922829,
+      "lon": 7.035791,
+      "videoId": "2SvtVn2LMIU",
+      "aVerifier": 8
+    },
+    {
+      "titre": "Treh 18 Juillet 2024",
+      "lat": 47.923114,
+      "lon": 7.028508,
+      "videoId": "wfiNcYGdsgg",
+      "aVerifier": 8
+    },
+    {
+      "titre": "Treh 2024 13 07",
+      "lat": 47.921283,
+      "lon": 7.002168,
+      "videoId": "0qUp5dQ1cNY",
+      "aVerifier": 8
+    },
+    {
+      "titre": "Treh maison",
+      "lat": 47.959237,
+      "lon": 7.101189,
+      "videoId": "Ma3SszVHdDs",
+      "aVerifier": 8
+    },
+    {
+      "titre": "Grand Ballon",
+      "lat": 47.906425,
+      "lon": 7.085323,
+      "videoId": "Zh30bTAuxVA",
+      "aVerifier": 8
     }
   ]
 }
