@@ -391,14 +391,14 @@
       "lat": 47.980609,
       "lon": 7.127121,
       "videoId": "rGghMV4xpC8",
-      "aVerifier": 3
+      "aVerifier": 7
     },
     {
       "titre": "Osenbach 2021",
       "lat": 47.99057,
       "lon": 7.208802,
       "videoId": "SroFIvRCWto",
-      "aVerifier": 3
+      "aVerifier": 7
     },
     {
       "titre": "Ma vallée",
@@ -745,8 +745,8 @@
     },
     {
       "titre": "Osenbach Camping",
-      "lat": 47.993,
-      "lon": 7.2069,
+      "lat": 47.980114,
+      "lon": 7.21896,
       "videoId": "MKtD5qmzYjQ",
       "aVerifier": 3
     },
@@ -1179,8 +1179,8 @@
     },
     {
       "titre": "Orchidées 2024",
-      "lat": 47.992517,
-      "lon": 7.213348,
+      "lat": 47.99051,
+      "lon": 7.213871,
       "videoId": "i0HWcPSTsOk",
       "aVerifier": 3
     },
@@ -2057,7 +2057,7 @@
       "lat": 47.9799,
       "lon": 7.12715,
       "videoId": "0z3CDSzI-yk",
-      "aVerifier": 3
+      "aVerifier": 7
     },
     {
       "titre": "SteinbergYT 21 11 17",
@@ -2124,8 +2124,8 @@
     },
     {
       "titre": "Osenbach au ciel",
-      "lat": 47.9985,
-      "lon": 7.18545,
+      "lat": 47.97938,
+      "lon": 7.148348,
       "videoId": "VvoWodAGI_E",
       "aVerifier": 3
     },
@@ -2366,6 +2366,13 @@
       "lon": 7.299934,
       "videoId": "https://12coeur.github.io/Bouge/",
       "aVerifier": 6
+    },
+    {
+      "titre": "Panorama l ' image",
+      "lat": 47.3,
+      "lon": 6.813598,
+      "videoId": "https://drive.google.com/file/d/1CW0bLYWW5phA0r2PumMgZ-1jZOvz1xUX/view",
+      "aVerifier": 4
     }
   ]
 }
