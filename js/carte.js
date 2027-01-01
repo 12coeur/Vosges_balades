@@ -231,7 +231,7 @@ poucetBox.innerHTML =
   '<div id="poucetPanel" hidden>' +
   '  <button type="button" id="btnPoucetRecord"><img src="images/AvanceEnregistre.gif" alt=""><span>Enregistrer</span></button>' +
   '  <button type="button" id="btnPoucetPause"><img id="poucetPauseImg" src="images/Enregistre.gif" alt=""><span>Pause</span></button>' +
-  '  <button type="button" id="btnExportGPX"><img src="images/exportGPX.gif" alt=""><span>Export GPX</span></button>' +
+  '  <button type="button" id="btnExportGPX"><img src="images/exportGPX.gif" alt=""><span>Arrêt + Export</span></button>' +
   '  <button type="button" id="btnClearPoucet"><img src="images/Poubelle.gif" alt=""><span>Effacer</span></button>' +
   '</div>';
 L.DomEvent.disableClickPropagation(poucetBox);
@@ -281,7 +281,8 @@ function poucetSetState(state){
     "neutre": "images/Enmouvement.gif",
     "enregistrement": "images/AvanceEnregistre.gif",
     "pause-assis": "images/Enregistre.gif",
-    "pause-arret": "images/Enmouvement.gif"
+    "pause-arret": "images/Enmouvement.gif",
+    "attente-gps": "images/Pause.gif"
   }[state];
   poucetMainImg.src = img;
   poucetPauseImg.src = (state === "pause-arret") ? "images/Pause.gif" : "images/Enregistre.gif";
@@ -289,10 +290,20 @@ function poucetSetState(state){
     "neutre": "Petit Poucet : options de randonnée",
     "enregistrement": "Petit Poucet : enregistrement en cours",
     "pause-assis": "Petit Poucet : pause, enregistrement maintenu",
-    "pause-arret": "Petit Poucet : pause avec arrêt, reprise si déplacement > 20 m"
+    "pause-arret": "Petit Poucet : pause avec arrêt, reprise si déplacement > 20 m",
+    "attente-gps": "Petit Poucet : en attente d'une précision GPS ≤ 10 m"
   }[state];
 }
 
+let poucetNonTimer = null;
+function poucetDitNon(cause){
+  /* Refus temporaire : le Petit Poucet dit non, la cause s'affiche,
+     puis tout disparaît et la figure de l'état courant revient. */
+  poucetMainImg.src = "images/PetitPoucetquiditNon.gif";
+  setStatus("Petit Poucet : " + cause);
+  clearTimeout(poucetNonTimer);
+  poucetNonTimer = setTimeout(() => poucetSetState(poucetState), 3500);
+}
 function poucetStatus(prefix){
   const km = (poucetDistance / 1000).toFixed(2).replace(".", ",");
   setStatus(prefix + " : " + km + " km • " + poucetPoints.length + " points");
@@ -301,13 +312,13 @@ function poucetDraw(){
   const latlngs = poucetPoints.map(p => [p[0], p[1]]);
   if(poucetLine) poucetLine.setLatLngs(latlngs);
   else if(latlngs.length) poucetLine = L.polyline(latlngs, {
-    color: "#e11d1d", weight: 5, opacity: 1, dashArray: "1 9", lineCap: "round"
+    color: "#ef801d", weight: 5, opacity: 1, dashArray: "1 9", lineCap: "round"
   }).addTo(map);
   if(latlngs.length){
     const last = latlngs[latlngs.length - 1];
     if(poucetMarker) poucetMarker.setLatLng(last);
     else poucetMarker = L.circleMarker(last, {
-      radius: 6, color: "#fff", weight: 2, fillColor: "#e11d1d", fillOpacity: 1
+      radius: 6, color: "#fff", weight: 2, fillColor: "#ef801d", fillOpacity: 1
     }).addTo(map);
   }
 }
@@ -332,6 +343,28 @@ function poucetStop(){
 }
 function poucetOnPosition(pos){
   const lat = pos.coords.latitude, lon = pos.coords.longitude;
+  /* Filtre d'admissibilité : seules les positions GPS crédibles comptent.
+     Précision > 10 m (poste fixe, intérieur, perte de satellites…) :
+     point écarté, on garde le dernier connu, l'enregistrement continue.
+     Seul l'arrêt demandé stoppe l'enregistrement. */
+  if(!(pos.coords.accuracy <= 10)){
+    if(poucetState === "attente-gps")
+      setStatus("Petit Poucet : précision " + Math.round(pos.coords.accuracy) +
+                " m > 10 m, satellites insuffisants (appareils mobiles uniquement). En attente…");
+    else if(poucetState === "enregistrement"){
+      poucetMainImg.src = "images/Pause.gif";   /* réception en défaut */
+      setStatus("Petit Poucet : réception GPS en défaut (" +
+                Math.round(pos.coords.accuracy) + " m), dernier point conservé…");
+    }
+    return;
+  }
+  if(poucetState === "attente-gps"){
+    poucetSetState("enregistrement");           /* précision ≤ 10 m : on démarre */
+    poucetStatus("Petit Poucet en cours (précision " +
+                 Math.round(pos.coords.accuracy) + " m)");
+  } else if(poucetState === "enregistrement"){
+    poucetMainImg.src = "images/AvanceEnregistre.gif";
+  }
   if(poucetState === "pause-arret"){
     /* Enregistrement arrêté, mais on guette : reprise automatique si
        déplacement logique retrouvé (> 20 m depuis le point de pause) */
@@ -344,11 +377,13 @@ function poucetOnPosition(pos){
       return;
     }
   }
-  if(poucetPoints.length && pos.coords.accuracy > 100) return;
   if(poucetPoints.length){
     const last = poucetPoints[poucetPoints.length - 1];
     const d = L.latLng(last[0], last[1]).distanceTo([lat, lon]);
-    if(d < 5) return;
+    /* Rayon 3D de 10 m : en deçà, c'est du débordement, pas un déplacement */
+    const dz = (pos.coords.altitude != null && last[2] != null)
+      ? pos.coords.altitude - last[2] : 0;
+    if(Math.hypot(d, dz) < 10) return;
     poucetDistance += d;
   }
   poucetPoints.push([lat, lon, pos.coords.altitude, Date.now()]);
@@ -364,14 +399,21 @@ function poucetStart(){
     setStatus("Géolocalisation non disponible sur cet appareil.");
     return;
   }
-  poucetSetState("enregistrement");
-  poucetStatus("Petit Poucet en cours");
+  poucetSetState("attente-gps");
+  setStatus("Petit Poucet : recherche d'une précision GPS ≤ 10 m…");
   poucetWakeLock();
   if(poucetWatch === null){
     poucetWatch = navigator.geolocation.watchPosition(
       poucetOnPosition,
-      (err) => setStatus("Petit Poucet : position introuvable (" + err.message + ")"),
-      { enableHighAccuracy: true, timeout: 20000, maximumAge: 5000 }
+      (err) => {
+        /* Autorisation refusée ou GPS indisponible : on le dit, sans
+           arrêter le suivi, la réception peut revenir. */
+        if(poucetState === "attente-gps" || poucetState === "enregistrement")
+          poucetDitNon(err.code === 1
+            ? "autorisation de localisation refusée."
+            : "GPS indisponible, satellites insuffisants (appareils mobiles uniquement).");
+      },
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }
     );
   }
 }
@@ -395,7 +437,7 @@ btnPoucetPause.onclick = () => {
     poucetPausePoint = null;
     poucetStart();
   } else {
-    setStatus("Petit Poucet : démarrez d'abord l'enregistrement.");
+    poucetDitNon("démarrez d'abord l'enregistrement, précision GPS ≤ 10 m requise.");
   }
 };
 /* Écran éteint / page masquée : on n'arrête RIEN. Le watchPosition reste
@@ -415,7 +457,7 @@ document.addEventListener("visibilitychange", () => {
 
 btnExportGPX.onclick = () => {
   if(!poucetPoints.length){
-    setStatus("Petit Poucet : aucun point à exporter.");
+    poucetDitNon("aucun point admissible à exporter (précision GPS ≤ 10 m requise).");
     return;
   }
   if(poucetWatch !== null &&
@@ -1033,7 +1075,17 @@ function deleteSelectedSpot(){
   if(!spot) return;
   if(!confirm("Supprimer le spot « " + (spot.titre || "(sans titre)") + " » ?")) return;
   if(window.VideoSpots?.removeSpot){
-    window.VideoSpots.removeSpot(selectedSpotIndex);
+    const supprime = selectedSpotIndex;
+    window.VideoSpots.removeSpot(supprime);
+    /* La suppression décale les index suivants : décaler aussi les
+       mémoires par index (catégorie avant glide, latitude avant
+       alignement), sinon la restauration viserait le mauvais spot. */
+    [aVerifierAvantGlide, latAvantAlignement].forEach(memoire => {
+      Object.keys(memoire).map(Number).sort((a, b) => a - b).forEach(k => {
+        if(k === supprime) delete memoire[k];
+        else if(k > supprime){ memoire[k - 1] = memoire[k]; delete memoire[k]; }
+      });
+    });
     selectedSpotIndex = -1;
     selectedMarker = null;
     refreshMarkers();
