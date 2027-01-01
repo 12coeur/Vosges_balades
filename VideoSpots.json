@@ -870,11 +870,11 @@
       "aVerifier": 3
     },
     {
-      "titre": "Bouge PP",
+      "titre": "Bouge",
       "lat": 47.3,
-      "lon": 7.061624,
+      "lon": 7.2602,
       "videoId": "sykqluY_igI",
-      "aVerifier": 6
+      "aVerifier": 4
     },
     {
       "titre": "Colmar 2025",
@@ -935,7 +935,7 @@
     {
       "titre": "Spectre de Brocken 2025",
       "lat": 47.3,
-      "lon": 7.015562,
+      "lon": 7.075076,
       "videoId": "gRPHgmhsRr8",
       "aVerifier": 4
     },
@@ -1215,7 +1215,7 @@
     {
       "titre": "SOS",
       "lat": 47.3,
-      "lon": 6.95121,
+      "lon": 6.964664,
       "videoId": "byEBniGUThM",
       "aVerifier": 4
     },
@@ -1236,7 +1236,7 @@
     {
       "titre": "SOS",
       "lat": 47.3,
-      "lon": 6.986352,
+      "lon": 7.016966,
       "videoId": "eIptsTtw4eQ",
       "aVerifier": 4
     },
@@ -2286,9 +2286,9 @@
     {
       "titre": "RWD qu'est-ce ?",
       "lat": 47.3,
-      "lon": 7.107403,
+      "lon": 7.341637,
       "videoId": "eav0VWLjaJ4",
-      "aVerifier": 6
+      "aVerifier": 4
     },
     {
       "titre": "Voir une vidéo correctement",
@@ -2307,9 +2307,9 @@
     {
       "titre": "Entrainements physiques",
       "lat": 47.3,
-      "lon": 7.082775,
+      "lon": 7.182957,
       "videoId": "wpRblBFsCFA",
-      "aVerifier": 6
+      "aVerifier": 4
     },
     {
       "titre": "Compet TVL 2024",
@@ -2352,6 +2352,20 @@
       "lon": 7.085323,
       "videoId": "Zh30bTAuxVA",
       "aVerifier": 8
+    },
+    {
+      "titre": "Alarme repeat",
+      "lat": 47.3,
+      "lon": 7.220953,
+      "videoId": "https://12coeur.github.io/Alarm-repet/",
+      "aVerifier": 6
+    },
+    {
+      "titre": "Bouge",
+      "lat": 47.3,
+      "lon": 7.299934,
+      "videoId": "https://12coeur.github.io/Bouge/",
+      "aVerifier": 6
     }
   ]
 }
